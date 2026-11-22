@@ -1,11 +1,6 @@
-use std::collections::BTreeMap;
-
-use dicom_dictionary_std::tags;
 use dicom_hierarchy::DicomHierarchy;
-use dicom_object::{FileDicomObject, InMemDicomObject};
-use dicom_volume::{enums::SortBy, volume::Volume, volume_loader::VolumeLoader};
 use image_repository::ImageRepository;
-use js_sys::Uint8Array;
+use processing::ProcessedFileMeta;
 use renderer::Renderer;
 use serde::Serialize;
 use tracing::debug;
@@ -14,18 +9,10 @@ use wasm_bindgen::prelude::*;
 
 use crate::{debug::timeit_future, wasm_enum::WasmOrientation};
 
-const ACQUISITION_KEY_SEPARATOR: &str = "_acq_";
-const UNKNOWN_ACQUISITION_KEY: &str = "Unknown";
-
-fn acquisition_key(acquisition_number: Option<u16>) -> String {
-    acquisition_number
-        .map(|acquisition_number| acquisition_number.to_string())
-        .unwrap_or_else(|| UNKNOWN_ACQUISITION_KEY.to_string())
-}
-
 mod debug;
 mod dicom_hierarchy;
 mod image_repository;
+mod processing;
 mod renderer;
 mod wasm_enum;
 
@@ -111,88 +98,41 @@ impl DicomViewer {
         }
     }
 
+    /// Resets the viewer state for a fresh batch of `add_processed_file`
+    /// calls.
     #[wasm_bindgen]
-    pub fn read_files(&mut self, files: Vec<Uint8Array>) -> Result<(), JsError> {
+    pub fn begin_read(&mut self) {
         self.metadata = MetaData::new();
         self.dicom_hierarchy = DicomHierarchy::new();
+        self.image_repository.begin_read();
         self.renderer.clear_canvas();
+    }
 
-        let mut dicom_objects: BTreeMap<String, Vec<FileDicomObject<InMemDicomObject>>> =
-            BTreeMap::new();
-        let mut total = 0;
-        files
-            .iter()
-            .map(|uint8_array| {
-                let bytes: Vec<u8> = uint8_array.to_vec();
-                let cursor = std::io::Cursor::new(bytes);
-                let dicom_object =
-                    dicom_object::from_reader(cursor).map_err(|e| JsError::new(&e.to_string()))?;
+    /// Adds one frame decoded in a worker (see `processing::parse_file`):
+    /// the hierarchy is extended immediately, the frame itself is buffered
+    /// until `finish_read` assembles the volumes.
+    #[wasm_bindgen]
+    pub fn add_processed_file(&mut self, meta: JsValue, frame: Vec<u16>) -> Result<(), JsError> {
+        let meta: ProcessedFileMeta =
+            serde_wasm_bindgen::from_value(meta).map_err(|e| JsError::new(&e.to_string()))?;
+        self.dicom_hierarchy.add_processed(&meta);
+        self.image_repository
+            .add_frame(&meta, frame)
+            .map_err(|e| JsError::new(&e.to_string()))?;
+        Ok(())
+    }
 
-                self.dicom_hierarchy.add_patient(&dicom_object);
-                let series_instance_uid = dicom_object
-                    .element(tags::SERIES_INSTANCE_UID)
-                    .expect("could not get series_instance_uid")
-                    .to_str()
-                    .expect("could not convert series_instance_uid to string")
-                    .to_string();
-
-                dicom_objects
-                    .entry(series_instance_uid)
-                    .or_insert_with(Vec::new)
-                    .push(dicom_object);
-                total += 1;
-
-                Ok(())
-            })
-            .collect::<Result<(), JsError>>()?;
-        let mut volumes: BTreeMap<String, Volume> = BTreeMap::new();
-        for (series_instance_uid, objects) in dicom_objects {
-            let mut acquisitions: BTreeMap<Option<u16>, Vec<_>> = BTreeMap::new();
-            for object in objects {
-                let acquisition_number = object
-                    .element(tags::ACQUISITION_NUMBER)
-                    .ok()
-                    .and_then(|element| element.to_int::<u16>().ok());
-                acquisitions
-                    .entry(acquisition_number)
-                    .or_default()
-                    .push(object);
-            }
-
-            if acquisitions.len() > 1 {
-                for (acquisition_number, objects) in acquisitions {
-                    let volume = VolumeLoader::load_from_dicom_objects(
-                        &objects,
-                        SortBy::ImagePositionPatient,
-                    )
-                    .expect("Should load dicom object vec");
-                    let key = format!(
-                        "{}{}{}",
-                        series_instance_uid,
-                        ACQUISITION_KEY_SEPARATOR,
-                        acquisition_key(acquisition_number)
-                    );
-                    volumes.insert(key, volume);
-                }
-            } else if let Some(objects) = acquisitions.into_values().next() {
-                let volume =
-                    VolumeLoader::load_from_dicom_objects(&objects, SortBy::ImagePositionPatient)
-                        .expect("Should load dicom object vec");
-                volumes.insert(series_instance_uid, volume);
-            }
-        }
-
-        let first_series_instance_uid = volumes.first_key_value().unwrap().0.clone();
-        self.image_repository.add_volumes(volumes);
-
-        self.metadata.current_series_instance_uid = Some(first_series_instance_uid);
+    /// Assembles the buffered frames into volumes and selects the first one
+    /// as the current series, centered.
+    #[wasm_bindgen]
+    pub fn finish_read(&mut self) {
+        self.metadata.total = self.image_repository.build_volumes();
+        self.metadata.current_series_instance_uid = self.image_repository.first_volume_key();
         self.metadata.series_total = self.image_repository.get_total_from_axis(
             &self.metadata.current_series_instance_uid,
             self.metadata.mpr_orientation.into(),
         );
-        self.metadata.total = total;
         self.metadata.current_index = self.metadata.series_total / 2;
-        Ok(())
     }
 
     #[wasm_bindgen]
@@ -327,4 +267,3 @@ impl DicomViewer {
         self.renderer.render_to_context(image);
     }
 }
-

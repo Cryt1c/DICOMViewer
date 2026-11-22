@@ -17,8 +17,7 @@ dicom-dictionary-std = "0.9"
 dicom-object = "0.9"
 dicom-pixeldata = { version = "0.9", features = ["image", "ndarray"] }
 dicom-volume = { path = "../../../dicom-volume" }
-futures = "0.3.31"
-js-sys = "0.3.77"
+ndarray = "0.16.1"
 serde = { version = "1.0.219", features = ["derive"] }
 serde-wasm-bindgen = "0.6.5"
 thiserror = "2.0.12"

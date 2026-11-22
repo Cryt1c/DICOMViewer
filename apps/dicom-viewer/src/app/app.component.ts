@@ -6,10 +6,8 @@ import {
   WritableSignal,
 } from '@angular/core';
 import { RouterOutlet } from '@angular/router';
-import {
-  DicomViewer,
-  initDicomViewerRs,
-} from '../../../../libs/dicom-viewer-rs/public-api';
+import { DicomViewer } from '../../../../libs/dicom-viewer-rs/public-api';
+import { DecodePoolService } from './services/decode-pool.service';
 import { MatSnackBar } from '@angular/material/snack-bar';
 import { MatSidenavModule } from '@angular/material/sidenav';
 import { DicomTreeComponent } from './components/dicom-tree/dicom-tree.component';
@@ -21,7 +19,13 @@ import { WasmTaskQueue } from './services/wasm-task-queue';
 
 @Component({
   selector: 'app-root',
-  imports: [ RouterOutlet, DicomTreeComponent, DicomRendererComponent, MatSidenavModule, ImagePickerComponent],
+  imports: [
+    RouterOutlet,
+    DicomTreeComponent,
+    DicomRendererComponent,
+    MatSidenavModule,
+    ImagePickerComponent,
+  ],
   templateUrl: './app.component.html',
   styleUrl: './app.component.scss',
 })
@@ -32,6 +36,7 @@ export class AppComponent {
   dicomHierarchy: WritableSignal<DicomHierarchy | null> = signal(null);
   isFullscreen: WritableSignal<boolean> = signal(false);
   private _snackBar = inject(MatSnackBar);
+  private pool = inject(DecodePoolService);
   private taskQueue = inject(WasmTaskQueue);
 
   @HostListener('document:keydown', ['$event'])
@@ -47,11 +52,11 @@ export class AppComponent {
   }
 
   toggleFullscreen() {
-    this.isFullscreen.update((v) => !v);
+    this.isFullscreen.update(v => !v);
   }
 
   async ngOnInit() {
-    await initDicomViewerRs();
+    await this.pool.initWasm();
     this.dicomViewer.set(DicomViewer.new());
   }
 
@@ -70,7 +75,7 @@ export class AppComponent {
     }
   }
 
-  public openSnackBar(event: {message: string, action: string}) {
+  public openSnackBar(event: { message: string; action: string }) {
     this._snackBar.open(event.message, event.action, { duration: 3000 });
   }
 

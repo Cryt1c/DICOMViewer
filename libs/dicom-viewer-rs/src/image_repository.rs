@@ -1,15 +1,56 @@
+use std::cmp::Ordering;
+use std::collections::BTreeMap;
+
+use crate::processing::ProcessedFileMeta;
 use dicom_pixeldata::image::{ImageBuffer, Luma};
 use dicom_volume::{
     enums::{Interpolation, Orientation},
     gpu_interpolator::GpuInterpolator,
     volume::Volume,
 };
-use std::collections::BTreeMap;
+use ndarray::{Array2, Array3, s};
 use thiserror::Error;
-use tracing::info;
+use tracing::{info, warn};
+
+const ACQUISITION_KEY_SEPARATOR: &str = "_acq_";
+const UNKNOWN_ACQUISITION_KEY: &str = "Unknown";
+
+/// Formats the acquisition part of a volume key the same way the
+/// dicom-tree component groups its instances: acquisitions without a
+/// number are labeled "Unknown".
+fn acquisition_key(acquisition_number: Option<u16>) -> String {
+    acquisition_number
+        .map(|acquisition_number| acquisition_number.to_string())
+        .unwrap_or_else(|| UNKNOWN_ACQUISITION_KEY.to_string())
+}
+
+/// A decoded frame waiting for `build_volumes`, together with the physical
+/// geometry needed to sort it and to give the resulting volume a spacing.
+struct PendingFrame {
+    acquisition_number: Option<u16>,
+    image_position_z: Option<f32>,
+    order: f32,
+    pixel_spacing_row: Option<f32>,
+    pixel_spacing_col: Option<f32>,
+    slice_thickness: Option<f32>,
+    pixels: Array2<u16>,
+}
+
+#[derive(Error, Debug)]
+pub enum ImageRepositoryError {
+    #[error("Frame buffer length {actual} does not match dimensions {width}x{height}")]
+    FrameSizeMismatch {
+        actual: usize,
+        width: u32,
+        height: u32,
+    },
+}
 
 pub struct ImageRepository {
     volumes: BTreeMap<String, VolumeEntry>,
+    /// Frames buffered between `begin_read` and `build_volumes`, grouped by
+    /// series instance UID.
+    pending: BTreeMap<String, Vec<PendingFrame>>,
     use_gpu: bool,
 }
 
@@ -19,24 +60,144 @@ struct VolumeEntry {
     gpu_init_attempted: bool,
 }
 
-#[derive(Error, Debug)]
-pub enum ImageRepositoryError {
-    #[error("Pixel data processing error: {0}")]
-    DicomPixelDataError(#[from] dicom_pixeldata::Error),
-
-    #[error("Failed to access DICOM element: {0}")]
-    DicomElementAccessError(#[from] dicom_object::AccessError),
-
-    #[error("Failed to convert DICOM element: {0}")]
-    DicomElementConversionError(#[from] dicom_core::value::ConvertValueError),
-}
-
 impl ImageRepository {
     pub fn new() -> Self {
         Self {
             volumes: BTreeMap::new(),
+            pending: BTreeMap::new(),
             use_gpu: true,
         }
+    }
+
+    /// Drops frames buffered by an unfinished read so a retried load never
+    /// mixes two batches.
+    pub fn begin_read(&mut self) {
+        self.pending.clear();
+    }
+
+    /// Buffers one frame decoded in a worker (see `processing::parse_file`).
+    pub fn add_frame(
+        &mut self,
+        meta: &ProcessedFileMeta,
+        frame: Vec<u16>,
+    ) -> Result<(), ImageRepositoryError> {
+        let width = meta.width as usize;
+        let height = meta.height as usize;
+        if frame.len() != width * height {
+            return Err(ImageRepositoryError::FrameSizeMismatch {
+                actual: frame.len(),
+                width: meta.width,
+                height: meta.height,
+            });
+        }
+        let pixels = Array2::from_shape_vec((height, width), frame).expect(
+            "shape is valid because the buffer length was just checked against the dimensions",
+        );
+        let pending_frame = PendingFrame {
+            acquisition_number: meta.acquisition_number,
+            image_position_z: meta.image_position_z,
+            order: meta.order,
+            pixel_spacing_row: meta.pixel_spacing_row,
+            pixel_spacing_col: meta.pixel_spacing_col,
+            slice_thickness: meta.slice_thickness,
+            pixels,
+        };
+        self.pending
+            .entry(meta.series_instance_uid.clone())
+            .or_default()
+            .push(pending_frame);
+        Ok(())
+    }
+
+    /// Assembles the buffered frames into volumes and replaces all
+    /// previously loaded ones. Returns the number of frames consumed.
+    ///
+    /// A series with more than one acquisition number is split into one
+    /// volume per acquisition, keyed `{series instance UID}_acq_{
+    /// acquisition number}` so the keys match the acquisition sub-nodes the
+    /// dicom-tree emits; a single-acquisition series keeps its plain
+    /// series instance UID as key.
+    pub fn build_volumes(&mut self) -> usize {
+        let pending = std::mem::take(&mut self.pending);
+        let mut volumes = BTreeMap::new();
+        let mut total = 0;
+
+        for (series_instance_uid, frames) in pending {
+            total += frames.len();
+            let mut acquisitions: BTreeMap<Option<u16>, Vec<PendingFrame>> = BTreeMap::new();
+            for frame in frames {
+                acquisitions
+                    .entry(frame.acquisition_number)
+                    .or_default()
+                    .push(frame);
+            }
+
+            if acquisitions.len() > 1 {
+                for (acquisition_number, acquisition_frames) in acquisitions {
+                    let key = format!(
+                        "{series_instance_uid}{ACQUISITION_KEY_SEPARATOR}{}",
+                        acquisition_key(acquisition_number)
+                    );
+                    if let Some(volume) = Self::build_volume(&acquisition_frames) {
+                        volumes.insert(key, volume);
+                    }
+                }
+            } else if let Some((_, acquisition_frames)) = acquisitions.into_iter().next() {
+                if let Some(volume) = Self::build_volume(&acquisition_frames) {
+                    volumes.insert(series_instance_uid, volume);
+                }
+            }
+        }
+
+        self.add_volumes(volumes);
+        total
+    }
+
+    /// Stacks one acquisition's frames into a volume, sorted spatially.
+    /// Returns `None` (and skips just this series) when the frames cannot
+    /// form a coherent volume, instead of failing the whole load.
+    fn build_volume(frames: &[PendingFrame]) -> Option<Volume> {
+        let first = frames.first()?;
+        let (height, width) = first.pixels.dim();
+        if frames
+            .iter()
+            .any(|frame| frame.pixels.dim() != first.pixels.dim())
+        {
+            warn!("Skipping volume: inconsistent frame dimensions");
+            return None;
+        }
+
+        let spacing_row = frames.iter().find_map(|frame| frame.pixel_spacing_row)?;
+        let spacing_col = frames.iter().find_map(|frame| frame.pixel_spacing_col)?;
+        let slice_thickness = frames.iter().find_map(|frame| frame.slice_thickness)?;
+
+        let mut ordered: Vec<&PendingFrame> = frames.iter().collect();
+        if frames.iter().all(|frame| frame.image_position_z.is_some()) {
+            // Spatial ordering, mirroring dicom_volume's VolumeLoader with
+            // SortBy::ImagePositionPatient: sort ascending by z, then
+            // reverse.
+            ordered.sort_by(|a, b| {
+                a.image_position_z
+                    .partial_cmp(&b.image_position_z)
+                    .unwrap_or(Ordering::Equal)
+            });
+            ordered.reverse();
+        } else {
+            // Fallback for series without ImagePositionPatient: table
+            // position / instance number, ascending.
+            ordered.sort_by(|a, b| a.order.partial_cmp(&b.order).unwrap_or(Ordering::Equal));
+        }
+
+        let depth = ordered.len();
+        let mut data = Array3::<u16>::zeros((depth, height, width));
+        for (slice, frame) in ordered.iter().enumerate() {
+            data.slice_mut(s![slice, .., ..]).assign(&frame.pixels);
+        }
+        Some(Volume::new(data, (spacing_row, spacing_col, slice_thickness)))
+    }
+
+    pub fn first_volume_key(&self) -> Option<String> {
+        self.volumes.keys().next().cloned()
     }
 
     pub fn set_use_gpu(&mut self, use_gpu: bool) {
