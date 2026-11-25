@@ -19,7 +19,10 @@ import * as cornerstone from '@cornerstonejs/core';
 import * as cornerstoneTools from '@cornerstonejs/tools';
 import type { DicomViewer } from '../../../../../../dist/dicom-viewer-rs/dicom_viewer_rs';
 import { ViewerMetadata } from '../../models/viewer-metadata.model';
-import { WasmdicomImageLoaderService } from '../../services/wasmdicom-image-loader';
+import {
+  WasmdicomImageLoaderService,
+  WasmSeriesInfo,
+} from '../../services/wasmdicom-image-loader';
 
 const RENDERING_ENGINE_ID = 'mpr-rendering-engine';
 const TOOL_GROUP_ID = 'mpr-tool-group';
@@ -97,6 +100,8 @@ export class DicomRendererComponent {
   private toolGroup: cornerstoneTools.Types.IToolGroup | null = null;
   private loadedVolumeId: string | null = null;
   private loadedSeriesUid: string | null = null;
+  /** Geometry of the series shown last, for the per-orientation slice totals. */
+  private loadedSeriesInfo: WasmSeriesInfo | null = null;
 
   constructor() {
     effect(() => {
@@ -129,13 +134,34 @@ export class DicomRendererComponent {
     try {
       await this.initCornerstone();
       this.ensureRenderingEngine();
-      const { imageIds } = await this.imageLoader.registerSeries(
+      const { imageIds, info } = await this.imageLoader.registerSeries(
         dicomViewer,
         seriesUid
       );
       const volumeId = `wasmdicom-volume-${seriesUid}`;
-      await cornerstone.volumeLoader.createAndCacheVolume(volumeId, {
-        imageIds,
+      const volume = (await cornerstone.volumeLoader.createAndCacheVolume(
+        volumeId,
+        {
+          imageIds,
+        }
+      )) as cornerstone.Types.IStreamingImageVolume;
+      // Cornerstone3D v5 does not stream frames on its own after
+      // `createAndCacheVolume` - `load()` must be invoked explicitly
+      // (see `BaseVolumeViewport.setDisplaySets`), otherwise the volume
+      // stays empty and every viewport renders black. The typings omit the
+      // progress callback, but the runtime supports it.
+      const loadWithCallback = volume.load.bind(volume) as unknown as (
+        callback: (status: {
+          success: boolean;
+          framesProcessed: number;
+        }) => void
+      ) => void;
+      await new Promise<void>(resolve => {
+        loadWithCallback(status => {
+          if (status.success && status.framesProcessed === imageIds.length) {
+            resolve();
+          }
+        });
       });
 
       await cornerstone.setVolumesForViewports(
@@ -150,6 +176,14 @@ export class DicomRendererComponent {
         ) as cornerstone.Types.IVolumeViewport;
         viewport.setOrientation(orientation);
         viewport.resetCamera();
+        // Cornerstone does not auto-apply the voiLutModule window/level to
+        // volume actors (it would otherwise fall back to the full 16-bit
+        // range, which renders a nearly black viewport). Use the volume
+        // min/max the WASM side computed so the default windowing always
+        // spans the actual value range.
+        viewport.setProperties({
+          voiRange: { lower: info.minValue, upper: info.maxValue },
+        });
       }
       // The previous volume is no longer referenced by any viewport, so
       // free its (potentially large) cache entry.
@@ -158,6 +192,7 @@ export class DicomRendererComponent {
       }
       this.loadedVolumeId = volumeId;
       this.loadedSeriesUid = seriesUid;
+      this.loadedSeriesInfo = info;
       this.updateSliceInfo();
       this.renderingEngine!.render();
     } finally {
@@ -267,6 +302,25 @@ export class DicomRendererComponent {
       coronal: sliceIndex(CORONAL_VIEWPORT_ID),
       sagittal: sliceIndex(SAGITTAL_VIEWPORT_ID),
     });
+  }
+
+  /**
+   * Slice count per orientation: axial slices along the volume z axis,
+   * coronal along rows (y) and sagittal along columns (x).
+   */
+  sliceTotal(name: OrientationName): number {
+    const info = this.loadedSeriesInfo;
+    if (!info) {
+      return 0;
+    }
+    switch (name) {
+      case 'axial':
+        return info.sliceCount;
+      case 'coronal':
+        return info.rows;
+      case 'sagittal':
+        return info.cols;
+    }
   }
 
   /** Re-renders Cornerstone's canvases after layout changes. */

@@ -9,7 +9,7 @@
           <div #viewportElement class="cornerstone-element"></div>
           <span class="orientation-label">{{ view.name }}</span>
           <span class="slice-label">
-            Slice {{ sliceInfo()[view.name] + 1 }}/{{ metaData()?.seriesTotal }}
+            Slice {{ sliceInfo()[view.name] + 1 }}/{{ sliceTotal(view.name) }}
           </span>
         </div>
       }
