@@ -149,10 +149,12 @@ impl DicomViewer {
                 self.dicom_hierarchy.add_patient(&dicom_object);
                 let series_instance_uid = dicom_object
                     .element(tags::SERIES_INSTANCE_UID)
-                    .expect("could not get series_instance_uid")
-                    .to_str()
-                    .expect("could not convert series_instance_uid to string")
-                    .to_string();
+                    .ok()
+                    .and_then(|element| element.to_str().ok())
+                    .map(|uid| uid.trim().to_string())
+                    .ok_or_else(|| {
+                        JsError::new("a file is missing its SeriesInstanceUID")
+                    })?;
 
                 dicom_objects
                     .entry(series_instance_uid)
@@ -165,6 +167,19 @@ impl DicomViewer {
             .collect::<Result<(), JsError>>()?;
         let mut volumes: BTreeMap<String, Volume> = BTreeMap::new();
         for (series_instance_uid, objects) in dicom_objects {
+            // Prefer sorting by ImagePositionPatient, but a series without
+            // it (e.g. some ultrasounds or localizers) cannot be sorted
+            // that way at all - its slices would be filtered out - so fall
+            // back to InstanceNumber.
+            let sort_by = if objects
+                .iter()
+                .any(|object| object.element(tags::IMAGE_POSITION_PATIENT).is_ok())
+            {
+                SortBy::ImagePositionPatient
+            } else {
+                SortBy::InstanceNumber
+            };
+
             let mut acquisitions: BTreeMap<Option<u16>, Vec<_>> = BTreeMap::new();
             for object in objects {
                 let acquisition_number = object
@@ -179,28 +194,49 @@ impl DicomViewer {
 
             if acquisitions.len() > 1 {
                 for (acquisition_number, objects) in acquisitions {
-                    let volume = VolumeLoader::load_from_dicom_objects(
-                        &objects,
-                        SortBy::ImagePositionPatient,
-                    )
-                    .expect("Should load dicom object vec");
-                    let key = format!(
-                        "{}{}{}",
-                        series_instance_uid,
-                        ACQUISITION_KEY_SEPARATOR,
-                        acquisition_key(acquisition_number)
-                    );
-                    volumes.insert(key, volume);
+                    match VolumeLoader::load_from_dicom_objects(&objects, sort_by) {
+                        Ok(volume) => {
+                            let key = format!(
+                                "{}{}{}",
+                                series_instance_uid,
+                                ACQUISITION_KEY_SEPARATOR,
+                                acquisition_key(acquisition_number)
+                            );
+                            volumes.insert(key, volume);
+                        }
+                        Err(error) => {
+                            tracing::warn!(
+                                "skipping acquisition {} of series {}: {}",
+                                acquisition_key(acquisition_number),
+                                series_instance_uid,
+                                error
+                            );
+                        }
+                    }
                 }
             } else if let Some(objects) = acquisitions.into_values().next() {
-                let volume =
-                    VolumeLoader::load_from_dicom_objects(&objects, SortBy::ImagePositionPatient)
-                        .expect("Should load dicom object vec");
-                volumes.insert(series_instance_uid, volume);
+                match VolumeLoader::load_from_dicom_objects(&objects, sort_by) {
+                    Ok(volume) => {
+                        volumes.insert(series_instance_uid, volume);
+                    }
+                    Err(error) => {
+                        tracing::warn!(
+                            "skipping series {}: {}",
+                            series_instance_uid,
+                            error
+                        );
+                    }
+                }
             }
         }
 
-        let first_series_instance_uid = volumes.first_key_value().unwrap().0.clone();
+        let Some((first_series_instance_uid, _)) = volumes.first_key_value() else {
+            return Err(JsError::new(
+                "no DICOM series could be assembled into a volume \
+                 (no decodable pixel data, or inconsistent dimensions)",
+            ));
+        };
+        let first_series_instance_uid = first_series_instance_uid.clone();
         self.image_repository.add_volumes(volumes);
 
         self.metadata.current_series_instance_uid = Some(first_series_instance_uid.clone());
