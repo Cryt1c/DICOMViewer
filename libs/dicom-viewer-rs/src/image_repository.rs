@@ -50,6 +50,9 @@ pub struct SeriesInfo {
     /// volumes hold their values shifted by `SIGNED_STORAGE_OFFSET` so they
     /// fit the u16 element type.
     pub signed: bool,
+    /// Default VOI window `(center, width)` declared by the series, in
+    /// rescaled value units (HU for CT); `None` when it declares none.
+    pub default_window: Option<(f32, f32)>,
 }
 
 impl ImageRepository {
@@ -112,6 +115,9 @@ impl ImageRepository {
             )
         };
         let (min_value, max_value) = self.min_max(series_key)?;
+        let default_window = self
+            .volume(series_key)
+            .and_then(|volume| volume.default_window);
         Some(SeriesInfo {
             slice_count,
             rows,
@@ -122,6 +128,7 @@ impl ImageRepository {
             min_value,
             max_value,
             signed,
+            default_window,
         })
     }
 

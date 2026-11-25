@@ -96,6 +96,7 @@ struct SeriesInfoJs {
     min_value: u16,
     max_value: u16,
     signed: bool,
+    default_window: Option<(f32, f32)>,
 }
 
 impl From<SeriesInfo> for SeriesInfoJs {
@@ -110,6 +111,7 @@ impl From<SeriesInfo> for SeriesInfoJs {
             min_value: info.min_value,
             max_value: info.max_value,
             signed: info.signed,
+            default_window: info.default_window,
         }
     }
 }

@@ -27,6 +27,9 @@ export interface WasmSeriesInfo {
   minValue: number;
   maxValue: number;
   signed: boolean;
+  /** Window (center, width) declared by the series, or null. */
+  defaultWindowCenter: number | null;
+  defaultWindowWidth: number | null;
 }
 
 /**
@@ -41,18 +44,32 @@ const CT_SOFT_TISSUE_WINDOW = { width: 400, center: 40 };
 /**
  * Default window for a series.
  *
- * Unsigned data spans a benign range, so [min, max] gives a good
- * adaptive default. Signed CT data does not: the min is typically the
- * padding sentinel (HU −3024, up to a quarter of all voxels), which
- * stretches the window ~2000 HU below real air and renders everything
- * washed-out bright. Signed volumes therefore start from the standard
- * soft-tissue window instead (in offset storage space); interactive
- * window/level remains available on top of it.
+ * Preference order:
+ *
+ * 1. the window the series itself declares (`WindowCenter`/`WindowWidth`)
+ *    - already in rescaled units, so it maps directly onto the volume
+ *    values (plus the +32768 offset for signed storage)
+ * 2. a conventional CT soft-tissue window for signed data: its global min
+ *    is typically the padding sentinel (HU −3024, up to a quarter of all
+ *    voxels), which would stretch an adaptive [min, max] window ~2000 HU
+ *    below real air and render everything washed-out bright
+ * 3. the adaptive [min, max] for unsigned data, which spans a benign range
+ *
+ * Interactive window/level remains available on top of whichever default
+ * applies.
  */
 export function defaultVoiRange(info: WasmSeriesInfo): {
   lower: number;
   upper: number;
 } {
+  if (info.defaultWindowCenter != null && info.defaultWindowWidth != null) {
+    const center =
+      info.defaultWindowCenter + (info.signed ? SIGNED_STORAGE_OFFSET : 0);
+    return {
+      lower: center - info.defaultWindowWidth / 2,
+      upper: center + info.defaultWindowWidth / 2,
+    };
+  }
   if (info.signed) {
     const center = SIGNED_STORAGE_OFFSET + CT_SOFT_TISSUE_WINDOW.center;
     return {
