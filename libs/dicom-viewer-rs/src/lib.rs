@@ -77,6 +77,11 @@ fn to_js<T: Serialize>(value: &T) -> JsValue {
         .expect("value should be serializable")
 }
 
+/// Offset applied to signed samples (CT Hounsfield units) so they fit the
+/// volume's u16 element type. True HU values are volume values minus this
+/// offset; it matches `dicom_volume::volume_loader`.
+pub const SIGNED_STORAGE_OFFSET: i32 = 32768;
+
 /// Geometry of one series volume, as consumed by the Cornerstone3D
 /// metadata provider on the Angular side.
 #[derive(Serialize)]
@@ -90,6 +95,7 @@ struct SeriesInfoJs {
     slice_thickness: f32,
     min_value: u16,
     max_value: u16,
+    signed: bool,
 }
 
 impl From<SeriesInfo> for SeriesInfoJs {
@@ -103,6 +109,7 @@ impl From<SeriesInfo> for SeriesInfoJs {
             slice_thickness: info.slice_thickness,
             min_value: info.min_value,
             max_value: info.max_value,
+            signed: info.signed,
         }
     }
 }

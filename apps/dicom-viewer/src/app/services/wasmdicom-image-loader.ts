@@ -26,6 +26,41 @@ export interface WasmSeriesInfo {
   sliceThickness: number;
   minValue: number;
   maxValue: number;
+  signed: boolean;
+}
+
+/**
+ * Offset the WASM decoder applies to signed samples (CT Hounsfield units)
+ * so they fit the volume's u16 storage: true HU = value − offset.
+ */
+export const SIGNED_STORAGE_OFFSET = 32768;
+
+/** Conventional CT soft-tissue window, in Hounsfield units. */
+const CT_SOFT_TISSUE_WINDOW = { width: 400, center: 40 };
+
+/**
+ * Default window for a series.
+ *
+ * Unsigned data spans a benign range, so [min, max] gives a good
+ * adaptive default. Signed CT data does not: the min is typically the
+ * padding sentinel (HU −3024, up to a quarter of all voxels), which
+ * stretches the window ~2000 HU below real air and renders everything
+ * washed-out bright. Signed volumes therefore start from the standard
+ * soft-tissue window instead (in offset storage space); interactive
+ * window/level remains available on top of it.
+ */
+export function defaultVoiRange(info: WasmSeriesInfo): {
+  lower: number;
+  upper: number;
+} {
+  if (info.signed) {
+    const center = SIGNED_STORAGE_OFFSET + CT_SOFT_TISSUE_WINDOW.center;
+    return {
+      lower: center - CT_SOFT_TISSUE_WINDOW.width / 2,
+      upper: center + CT_SOFT_TISSUE_WINDOW.width / 2,
+    };
+  }
+  return { lower: info.minValue, upper: info.maxValue };
 }
 
 /** Raw pixel data of one slice as exported by `DicomViewer.get_slice`. */
@@ -91,11 +126,16 @@ function metadataProvider(type: string, imageId: string): unknown {
         pixelRepresentation: 0,
         photometricInterpretation: 'MONOCHROME2',
       };
-    case 'voiLutModule':
+    case 'voiLutModule': {
+      // Cornerstone derives its own default VOI from this window, so it
+      // mirrors `defaultVoiRange` (soft-tissue window for signed CT,
+      // adaptive [min, max] for unsigned data).
+      const { lower, upper } = defaultVoiRange(info);
       return {
-        windowWidth: info.maxValue - info.minValue,
-        windowCenter: (info.maxValue + info.minValue) / 2,
+        windowWidth: upper - lower,
+        windowCenter: (upper + lower) / 2,
       };
+    }
     case 'modalityLutModule':
       // The WASM pipeline already delivers the values it wants displayed;
       // no rescale should be applied on top.
@@ -129,6 +169,7 @@ function wasmdicomImageLoader(
         `slice ${index} of ${seriesKey} does not match series dimensions`
       );
     }
+    const { lower, upper } = defaultVoiRange(info);
 
     return {
       imageId,
@@ -144,8 +185,8 @@ function wasmdicomImageLoader(
       maxPixelValue: info.maxValue,
       slope: 1,
       intercept: 0,
-      windowCenter: (info.maxValue + info.minValue) / 2,
-      windowWidth: info.maxValue - info.minValue,
+      windowCenter: (upper + lower) / 2,
+      windowWidth: upper - lower,
       photometricInterpretation: 'MONOCHROME2',
       sliceThickness: info.sliceThickness,
       spacingBetweenSlices: info.sliceThickness,

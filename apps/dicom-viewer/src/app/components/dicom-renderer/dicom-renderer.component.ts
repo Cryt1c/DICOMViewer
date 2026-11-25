@@ -20,6 +20,7 @@ import * as cornerstoneTools from '@cornerstonejs/tools';
 import type { DicomViewer } from '../../../../../../dist/dicom-viewer-rs/dicom_viewer_rs';
 import { ViewerMetadata } from '../../models/viewer-metadata.model';
 import {
+  defaultVoiRange,
   WasmdicomImageLoaderService,
   WasmSeriesInfo,
 } from '../../services/wasmdicom-image-loader';
@@ -176,14 +177,11 @@ export class DicomRendererComponent {
         ) as cornerstone.Types.IVolumeViewport;
         viewport.setOrientation(orientation);
         viewport.resetCamera();
-        // Cornerstone does not auto-apply the voiLutModule window/level to
-        // volume actors (it would otherwise fall back to the full 16-bit
-        // range, which renders a nearly black viewport). Use the volume
-        // min/max the WASM side computed so the default windowing always
-        // spans the actual value range.
-        viewport.setProperties({
-          voiRange: { lower: info.minValue, upper: info.maxValue },
-        });
+        // Cornerstone does not auto-apply the voiLutModule window to
+        // volume actors; set the same default the metadata provider
+        // advertises (soft-tissue window for signed CT, adaptive
+        // [min, max] for unsigned data).
+        viewport.setProperties({ voiRange: defaultVoiRange(info) });
       }
       // The previous volume is no longer referenced by any viewport, so
       // free its (potentially large) cache entry.

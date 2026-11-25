@@ -46,6 +46,10 @@ pub struct SeriesInfo {
     pub slice_thickness: f32,
     pub min_value: u16,
     pub max_value: u16,
+    /// Whether the samples are stored signed (CT Hounsfield units). Signed
+    /// volumes hold their values shifted by `SIGNED_STORAGE_OFFSET` so they
+    /// fit the u16 element type.
+    pub signed: bool,
 }
 
 impl ImageRepository {
@@ -93,9 +97,20 @@ impl ImageRepository {
     }
 
     pub fn get_series_info(&mut self, series_key: &str) -> Option<SeriesInfo> {
-        let volume = self.volume(series_key)?;
-        let (slice_count, rows, cols) = volume.dim();
-        let (row_spacing, col_spacing, slice_thickness) = volume.spacing;
+        let (slice_count, rows, cols, row_spacing, col_spacing, slice_thickness, signed) = {
+            let volume = self.volume(series_key)?;
+            let (slice_count, rows, cols) = volume.dim();
+            let (row_spacing, col_spacing, slice_thickness) = volume.spacing;
+            (
+                slice_count,
+                rows,
+                cols,
+                row_spacing,
+                col_spacing,
+                slice_thickness,
+                volume.signed,
+            )
+        };
         let (min_value, max_value) = self.min_max(series_key)?;
         Some(SeriesInfo {
             slice_count,
@@ -106,6 +121,7 @@ impl ImageRepository {
             slice_thickness,
             min_value,
             max_value,
+            signed,
         })
     }
 
