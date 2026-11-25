@@ -1,37 +1,55 @@
 import {
   Component,
-  computed,
+  ElementRef,
   effect,
   EventEmitter,
   inject,
   Input,
   Output,
-  Signal,
   signal,
+  Signal,
+  viewChildren,
 } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { MatProgressSpinnerModule } from '@angular/material/progress-spinner';
 import { MatButtonModule } from '@angular/material/button';
-import { MatSelectChange, MatSelectModule } from '@angular/material/select';
-import { MatSliderModule } from '@angular/material/slider';
-import { MatSnackBar } from '@angular/material/snack-bar';
-import { MatTooltipModule } from '@angular/material/tooltip';
 import { MatIconModule } from '@angular/material/icon';
-import {
-  DicomViewer,
-  WasmOrientation as Orientation,
-} from '../../../../../../dist/dicom-viewer-rs/dicom_viewer_rs';
-import { GpuUpdate, ViewerMetadata } from '../../models/viewer-metadata.model';
-import { WasmTaskQueue } from '../../services/wasm-task-queue';
+import { MatTooltipModule } from '@angular/material/tooltip';
+import * as cornerstone from '@cornerstonejs/core';
+import * as cornerstoneTools from '@cornerstonejs/tools';
+import type { DicomViewer } from '../../../../../../dist/dicom-viewer-rs/dicom_viewer_rs';
+import { ViewerMetadata } from '../../models/viewer-metadata.model';
+import { WasmdicomImageLoaderService } from '../../services/wasmdicom-image-loader';
 
+const RENDERING_ENGINE_ID = 'mpr-rendering-engine';
+const TOOL_GROUP_ID = 'mpr-tool-group';
+const AXIAL_VIEWPORT_ID = 'mpr-axial';
+const CORONAL_VIEWPORT_ID = 'mpr-coronal';
+const SAGITTAL_VIEWPORT_ID = 'mpr-sagittal';
+const VIEWPORT_IDS = [
+  AXIAL_VIEWPORT_ID,
+  CORONAL_VIEWPORT_ID,
+  SAGITTAL_VIEWPORT_ID,
+];
+
+type OrientationName = 'axial' | 'coronal' | 'sagittal';
+
+/**
+ * MPR viewer powered by Cornerstone3D.
+ *
+ * The three orthogonal views (axial/coronal/sagittal) are volume viewports
+ * sharing one GPU-resident volume, so scrolling, rotating and crosshair
+ * sync are pure GPU work - WASM is only involved once per slice while the
+ * volume streams in. Slice position and orientation are Cornerstone
+ * viewport state, which is why none of it round-trips through the WASM
+ * metadata snapshot anymore.
+ */
 @Component({
   selector: 'dicom-renderer',
   imports: [
     CommonModule,
     MatProgressSpinnerModule,
     MatButtonModule,
-    MatSliderModule,
-    MatSelectModule,
     MatTooltipModule,
     MatIconModule,
   ],
@@ -42,155 +60,221 @@ export class DicomRendererComponent {
   @Input({ required: true }) dicomViewer!: Signal<DicomViewer | null>;
   @Input({ required: true }) metaData!: Signal<ViewerMetadata | null>;
   @Input() isFullscreen = false;
-  @Output() metadataChange = new EventEmitter<ViewerMetadata>();
   @Output() fullscreenToggle = new EventEmitter<null>();
-  readonly orientation = Orientation;
-  currentIndex = computed(() => {
-    const metaData = this.metaData();
-    if (!metaData) {
-      return 0;
-    }
-    return metaData.currentIndex + 1;
+
+  /** Volume (re)load, from `createAndCacheVolume` to first render. */
+  isLoading = signal(false);
+  /** Current slice index per orientation, read from the viewport cameras. */
+  readonly orientations = [
+    {
+      name: 'axial' as const,
+      viewportId: AXIAL_VIEWPORT_ID,
+      orientation: cornerstone.Enums.OrientationAxis.AXIAL,
+    },
+    {
+      name: 'coronal' as const,
+      viewportId: CORONAL_VIEWPORT_ID,
+      orientation: cornerstone.Enums.OrientationAxis.CORONAL,
+    },
+    {
+      name: 'sagittal' as const,
+      viewportId: SAGITTAL_VIEWPORT_ID,
+      orientation: cornerstone.Enums.OrientationAxis.SAGITTAL,
+    },
+  ];
+  sliceInfo = signal<Record<OrientationName, number>>({
+    axial: 0,
+    coronal: 0,
+    sagittal: 0,
   });
-  isScrollingBlocked = false;
-  // Index requested by the slider that has not been rendered yet. Slider
-  // drags fire far more events than the GPU can render, so only the most
-  // recent one is kept instead of queueing every intermediate slice.
-  private pendingIndex: number | null = null;
-  private isRenderLoopRunning = false;
-  computeBackend = signal<'cpu' | 'gpu'>('gpu');
-  // The switch is disabled (greyed out) when WebGPU is not usable, with a
-  // tooltip explaining why.
-  gpuAvailable = signal(false);
-  readonly gpuUnavailableTooltip =
-    'GPU interpolation is not available (WebGPU required). Using the CPU.';
-  private snackBar = inject(MatSnackBar);
-  private taskQueue = inject(WasmTaskQueue);
-  private gpuAvailabilityChecked = false;
+
+  private readonly viewportElements =
+    viewChildren<ElementRef<HTMLDivElement>>('viewportElement');
+  private readonly imageLoader = inject(WasmdicomImageLoaderService);
+  private cornerstoneInitialized = false;
+  private cameraModifiedListener: ((event: unknown) => void) | null = null;
+  private renderingEngine: cornerstone.RenderingEngine | null = null;
+  private toolGroup: cornerstoneTools.Types.IToolGroup | null = null;
+  private loadedVolumeId: string | null = null;
+  private loadedSeriesUid: string | null = null;
 
   constructor() {
     effect(() => {
       const dicomViewer = this.dicomViewer();
       const metaData = this.metaData();
-      if (this.gpuAvailabilityChecked || !dicomViewer || !metaData?.total) {
+      // Reading the view children keeps this effect pending until the
+      // viewport divs exist, so `ensureRenderingEngine` always finds them.
+      const elements = this.viewportElements();
+      const seriesUid = metaData?.currentSeriesInstanceUid;
+      if (
+        !dicomViewer ||
+        !seriesUid ||
+        !metaData?.seriesTotal ||
+        elements.length < 3
+      ) {
         return;
       }
-      this.gpuAvailabilityChecked = true;
-      void this.checkGpuAvailability();
+      if (seriesUid === this.loadedSeriesUid) {
+        return;
+      }
+      void this.loadSeries(dicomViewer, seriesUid);
     });
   }
 
-  private async checkGpuAvailability() {
-    const available = await this.hasWebGpuAdapter();
-    this.gpuAvailable.set(available);
-    if (available) {
-      return;
-    }
-    this.computeBackend.set('cpu');
-  }
-
-  private async hasWebGpuAdapter(): Promise<boolean> {
-    const gpu = (
-      navigator as Navigator & {
-        gpu?: { requestAdapter(): Promise<unknown | null> };
-      }
-    ).gpu;
-    if (!gpu) {
-      return false;
-    }
+  private async loadSeries(
+    dicomViewer: DicomViewer,
+    seriesUid: string
+  ): Promise<void> {
+    this.isLoading.set(true);
     try {
-      return (await gpu.requestAdapter()) !== null;
-    } catch {
-      return false;
-    }
-  }
-
-  private notifyGpuUnavailable() {
-    this.snackBar.open(
-      'GPU interpolation could not be initialised. Using CPU.',
-      'Close',
-      { duration: 3000 }
-    );
-  }
-
-  onInputChange(event: Event) {
-    const index = parseInt((event.target as HTMLInputElement).value);
-    if (!this.dicomViewer()) {
-      return;
-    }
-    this.pendingIndex = index - 1;
-    void this.renderPendingIndex();
-  }
-
-  private async renderPendingIndex(): Promise<void> {
-    if (this.isRenderLoopRunning) {
-      return;
-    }
-    this.isRenderLoopRunning = true;
-    try {
-      while (this.pendingIndex !== null) {
-        const index = this.pendingIndex;
-        this.pendingIndex = null;
-        const metadata: ViewerMetadata | null = await this.taskQueue.run(
-          () => this.dicomViewer()?.render_image_at_index(index) ?? null
-        );
-        if (metadata) {
-          this.metadataChange.emit(metadata);
-        }
-      }
-    } finally {
-      this.isRenderLoopRunning = false;
-    }
-  }
-
-  async handleWheel(event: WheelEvent): Promise<void> {
-    event.preventDefault();
-    if (this.isScrollingBlocked) {
-      return;
-    }
-    const dicomViewer = this.dicomViewer();
-    if (!dicomViewer) {
-      return;
-    }
-    this.isScrollingBlocked = true;
-    try {
-      const metadata: ViewerMetadata = await this.taskQueue.run(() =>
-        event.deltaY < 0
-          ? dicomViewer.render_previous_file()
-          : dicomViewer.render_next_file()
+      await this.initCornerstone();
+      this.ensureRenderingEngine();
+      const { imageIds } = await this.imageLoader.registerSeries(
+        dicomViewer,
+        seriesUid
       );
-      this.metadataChange.emit(metadata);
+      const volumeId = `wasmdicom-volume-${seriesUid}`;
+      await cornerstone.volumeLoader.createAndCacheVolume(volumeId, {
+        imageIds,
+      });
+
+      await cornerstone.setVolumesForViewports(
+        this.renderingEngine!,
+        [{ volumeId }],
+        VIEWPORT_IDS
+      );
+      this.ensureToolGroup();
+      for (const { name, viewportId, orientation } of this.orientations) {
+        const viewport = this.renderingEngine!.getViewport(
+          viewportId
+        ) as cornerstone.Types.IVolumeViewport;
+        viewport.setOrientation(orientation);
+        viewport.resetCamera();
+      }
+      // The previous volume is no longer referenced by any viewport, so
+      // free its (potentially large) cache entry.
+      if (this.loadedVolumeId && this.loadedVolumeId !== volumeId) {
+        cornerstone.cache.removeVolumeLoadObject(this.loadedVolumeId);
+      }
+      this.loadedVolumeId = volumeId;
+      this.loadedSeriesUid = seriesUid;
+      this.updateSliceInfo();
+      this.renderingEngine!.render();
     } finally {
-      this.isScrollingBlocked = false;
+      this.isLoading.set(false);
     }
   }
 
-  async onMprOrientationChange(event: MatSelectChange) {
-    if (!this.dicomViewer()) {
+  private async initCornerstone(): Promise<void> {
+    if (this.cornerstoneInitialized) {
       return;
     }
-    const metadata: ViewerMetadata | null = await this.taskQueue.run(
-      () => this.dicomViewer()?.set_mpr_orientation(event.value) ?? null
+    await cornerstone.init();
+    cornerstoneTools.init();
+    this.imageLoader.register(() => this.dicomViewer()!);
+    this.cameraModifiedListener = () => this.updateSliceInfo();
+    cornerstone.eventTarget.addEventListener(
+      cornerstone.Enums.Events.CAMERA_MODIFIED,
+      this.cameraModifiedListener
     );
-    if (metadata) {
-      this.metadataChange.emit(metadata);
+    this.cornerstoneInitialized = true;
+  }
+
+  private ensureRenderingEngine(): void {
+    if (this.renderingEngine) {
+      return;
+    }
+    const { ViewportType } = cornerstone.Enums;
+    this.renderingEngine = new cornerstone.RenderingEngine(RENDERING_ENGINE_ID);
+    for (const [index, { viewportId }] of this.orientations.entries()) {
+      const element = this.viewportElements()[index].nativeElement;
+      this.renderingEngine.enableElement({
+        viewportId,
+        type: ViewportType.ORTHOGRAPHIC,
+        element,
+      });
     }
   }
 
-  async toggleComputeBackend(): Promise<void> {
-    if (!this.dicomViewer()) {
+  private ensureToolGroup(): void {
+    if (this.toolGroup) {
       return;
     }
-
-    const enableGpu = this.computeBackend() === 'cpu';
-    const { gpuActive, metadata }: GpuUpdate = await this.taskQueue.run(() =>
-      this.dicomViewer()!.set_use_gpu(enableGpu)
-    );
-    this.computeBackend.set(gpuActive ? 'gpu' : 'cpu');
-    if (enableGpu && !gpuActive) {
-      this.gpuAvailable.set(false);
-      this.notifyGpuUnavailable();
+    const { MouseBindings, KeyboardBindings } = cornerstoneTools.Enums;
+    const toolGroup =
+      cornerstoneTools.ToolGroupManager.createToolGroup(TOOL_GROUP_ID)!;
+    for (const viewportId of VIEWPORT_IDS) {
+      toolGroup.addViewport(viewportId, RENDERING_ENGINE_ID);
     }
-    this.metadataChange.emit(metadata);
+    for (const tool of [
+      cornerstoneTools.CrosshairsTool,
+      cornerstoneTools.TrackballRotateTool,
+      cornerstoneTools.WindowLevelTool,
+      cornerstoneTools.PanTool,
+      cornerstoneTools.ZoomTool,
+      cornerstoneTools.StackScrollTool,
+    ]) {
+      cornerstoneTools.addTool(tool);
+      toolGroup.addTool(tool.toolName);
+    }
+    // Primary drag moves the crosshair through all three views at once.
+    toolGroup.setToolActive(cornerstoneTools.CrosshairsTool.toolName, {
+      bindings: [{ mouseButton: MouseBindings.Primary }],
+    });
+    // Shift + drag rotates the whole MPR grid around the crosshair.
+    toolGroup.setToolActive(cornerstoneTools.TrackballRotateTool.toolName, {
+      bindings: [
+        {
+          mouseButton: MouseBindings.Primary,
+          modifierKey: KeyboardBindings.Shift,
+        },
+      ],
+    });
+    toolGroup.setToolActive(cornerstoneTools.WindowLevelTool.toolName, {
+      bindings: [{ mouseButton: MouseBindings.Secondary }],
+    });
+    toolGroup.setToolActive(cornerstoneTools.PanTool.toolName, {
+      bindings: [{ mouseButton: MouseBindings.Auxiliary }],
+    });
+    toolGroup.setToolActive(cornerstoneTools.ZoomTool.toolName, {
+      bindings: [{ mouseButton: MouseBindings.Wheel }],
+    });
+    // Ctrl + drag scrolls through slices; the plain wheel stays zoom.
+    toolGroup.setToolActive(cornerstoneTools.StackScrollTool.toolName, {
+      bindings: [
+        {
+          mouseButton: MouseBindings.Primary,
+          modifierKey: KeyboardBindings.Ctrl,
+        },
+      ],
+    });
+    this.toolGroup = toolGroup;
+  }
+
+  /** Reads the current slice index out of each viewport camera. */
+  private updateSliceInfo(): void {
+    if (!this.renderingEngine) {
+      return;
+    }
+    const sliceIndex = (viewportId: string): number =>
+      (
+        this.renderingEngine!.getViewport(
+          viewportId
+        ) as cornerstone.Types.IVolumeViewport
+      ).getSliceIndex();
+    this.sliceInfo.set({
+      axial: sliceIndex(AXIAL_VIEWPORT_ID),
+      coronal: sliceIndex(CORONAL_VIEWPORT_ID),
+      sagittal: sliceIndex(SAGITTAL_VIEWPORT_ID),
+    });
+  }
+
+  /** Re-renders Cornerstone's canvases after layout changes. */
+  onResize(): void {
+    if (!this.renderingEngine) {
+      return;
+    }
+    this.renderingEngine.resize();
+    this.renderingEngine.render();
   }
 }

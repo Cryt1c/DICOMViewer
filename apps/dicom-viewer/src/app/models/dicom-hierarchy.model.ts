@@ -1,25 +1,24 @@
 export interface DicomHierarchy {
-  patients: Map<string, Patient>
+  patients: Map<string, Patient>;
 }
 
 export interface Patient {
-  studies: Map<string, Study>
+  studies: Map<string, Study>;
 }
 
 export interface Study {
-  series: Map<string, Serie>,
+  series: Map<string, Serie>;
 }
 
 export interface Serie {
-  instances: Map<String, Instance>,
-  series_number: number,
-  series_date: string,
-  series_time: string,
-  modality: string,
-  body_part_examined: string,
+  instances: Map<String, Instance>;
+  series_number: number;
+  series_date: string;
+  series_time: string;
+  modality: string;
+  body_part_examined: string;
 }
 export interface Instance {
-  instance_number: number,
-  acquisition_number: number,
+  instance_number: number;
+  acquisition_number: number;
 }
-

@@ -17,11 +17,16 @@ import { DicomHierarchy } from './models/dicom-hierarchy.model';
 import { ViewerMetadata } from './models/viewer-metadata.model';
 import { DicomRendererComponent } from './components/dicom-renderer/dicom-renderer.component';
 import { ImagePickerComponent } from './components/image-picker/image-picker';
-import { WasmTaskQueue } from './services/wasm-task-queue';
 
 @Component({
   selector: 'app-root',
-  imports: [ RouterOutlet, DicomTreeComponent, DicomRendererComponent, MatSidenavModule, ImagePickerComponent],
+  imports: [
+    RouterOutlet,
+    DicomTreeComponent,
+    DicomRendererComponent,
+    MatSidenavModule,
+    ImagePickerComponent,
+  ],
   templateUrl: './app.component.html',
   styleUrl: './app.component.scss',
 })
@@ -32,7 +37,6 @@ export class AppComponent {
   dicomHierarchy: WritableSignal<DicomHierarchy | null> = signal(null);
   isFullscreen: WritableSignal<boolean> = signal(false);
   private _snackBar = inject(MatSnackBar);
-  private taskQueue = inject(WasmTaskQueue);
 
   @HostListener('document:keydown', ['$event'])
   handleKeydown(event: KeyboardEvent) {
@@ -47,7 +51,7 @@ export class AppComponent {
   }
 
   toggleFullscreen() {
-    this.isFullscreen.update((v) => !v);
+    this.isFullscreen.update(v => !v);
   }
 
   async ngOnInit() {
@@ -55,22 +59,19 @@ export class AppComponent {
     this.dicomViewer.set(DicomViewer.new());
   }
 
-  async setSeriesFilter(seriesInstanceUid: string) {
-    const metadata: ViewerMetadata | null = await this.taskQueue.run(
-      async () => {
-        const dicomViewer = this.dicomViewer();
-        if (!dicomViewer) {
-          return null;
-        }
-        return dicomViewer.set_current_series_instance_uid(seriesInstanceUid);
-      }
-    );
-    if (metadata) {
-      this.metaData.set(metadata);
+  setSeriesFilter(seriesInstanceUid: string) {
+    const dicomViewer = this.dicomViewer();
+    if (!dicomViewer) {
+      return;
     }
+    // All WASM exports are synchronous now that rendering lives in
+    // Cornerstone3D, so there is no borrow overlap to serialize anymore.
+    this.metaData.set(
+      dicomViewer.set_current_series_instance_uid(seriesInstanceUid)
+    );
   }
 
-  public openSnackBar(event: {message: string, action: string}) {
+  public openSnackBar(event: { message: string; action: string }) {
     this._snackBar.open(event.message, event.action, { duration: 3000 });
   }
 

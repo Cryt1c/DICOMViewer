@@ -14,18 +14,17 @@ describe('AppComponent', () => {
     expect(app).toBeTruthy();
   });
 
-  it(`should have the 'dicom-viewer' title`, () => {
+  it(`should have the 'DICOMViewer' title`, () => {
     const fixture = TestBed.createComponent(AppComponent);
     const app = fixture.componentInstance;
-    expect(app.title).toEqual('dicom-viewer');
+    expect(app.title).toEqual('DICOMViewer');
   });
 
-  it('should render title', () => {
+  it('should render the sidenav layout', () => {
     const fixture = TestBed.createComponent(AppComponent);
     fixture.detectChanges();
     const compiled = fixture.nativeElement as HTMLElement;
-    expect(compiled.querySelector('h1')?.textContent).toContain(
-      'Hello, dicom-viewer'
-    );
+    expect(compiled.querySelector('mat-sidenav-container')).toBeTruthy();
+    expect(compiled.querySelector('dicom-renderer')).toBeTruthy();
   });
 });

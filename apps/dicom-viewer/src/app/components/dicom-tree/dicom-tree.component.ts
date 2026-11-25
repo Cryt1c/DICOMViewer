@@ -12,7 +12,12 @@ import { CommonModule } from '@angular/common';
 import { MatTree, MatTreeModule } from '@angular/material/tree';
 import { MatIconModule } from '@angular/material/icon';
 import { MatButtonModule } from '@angular/material/button';
-import { DicomHierarchy, Patient, Serie, Study } from '../../models/dicom-hierarchy.model';
+import {
+  DicomHierarchy,
+  Patient,
+  Serie,
+  Study,
+} from '../../models/dicom-hierarchy.model';
 import { ViewerMetadata } from '../../models/viewer-metadata.model';
 
 interface DicomNode {
@@ -53,14 +58,14 @@ export class DicomTreeComponent {
         return {
           label: `${key}`,
           key: key,
-          type: "Name",
+          type: 'Name',
           children: Array.from(
             value.studies.entries(),
             ([studyKey, studyValue]: [string, Study]): DicomNode => {
               return {
                 label: `${studyKey}`,
                 key: studyKey,
-                type: "Study",
+                type: 'Study',
                 children: Array.from(
                   studyValue?.series.entries(),
                   ([seriesKey, seriesValue]: [string, Serie]): DicomNode => {
@@ -92,7 +97,9 @@ export class DicomTreeComponent {
                               label: `Acquisition ${acqKey}`,
                               key: `${seriesKey}_acq_${acqKey}`,
                               type: 'Acquisition',
-                              children: Array.isArray(seriesValue.instances) ? seriesValue.instances : [],
+                              children: Array.isArray(seriesValue.instances)
+                                ? seriesValue.instances
+                                : [],
                             };
                           }),
                       };
@@ -102,7 +109,9 @@ export class DicomTreeComponent {
                         label: `${seriesValue.series_date} ${seriesValue.series_time} ${seriesValue.modality} ${seriesValue.body_part_examined}`,
                         key: seriesKey,
                         type: 'Series',
-                        children: Array.isArray(seriesValue.instances) ? seriesValue.instances : [],
+                        children: Array.isArray(seriesValue.instances)
+                          ? seriesValue.instances
+                          : [],
                       };
                     }
                   }

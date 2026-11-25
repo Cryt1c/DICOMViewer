@@ -1,4 +1,10 @@
-import { Component, ElementRef, EventEmitter, Output, ViewChild } from '@angular/core';
+import {
+  Component,
+  ElementRef,
+  EventEmitter,
+  Output,
+  ViewChild,
+} from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { MatIcon } from '@angular/material/icon';
 
@@ -9,7 +15,8 @@ import { MatIcon } from '@angular/material/icon';
   styleUrl: './drag-and-drop.css',
 })
 export class DragAndDropComponent {
-  supportsFileSystemAccessAPI = 'getAsFileSystemHandle' in DataTransferItem.prototype;
+  supportsFileSystemAccessAPI =
+    'getAsFileSystemHandle' in DataTransferItem.prototype;
   supportsWebkitGetAsEntry = 'webkitGetAsEntry' in DataTransferItem.prototype;
 
   @ViewChild('dragAndDrop') dragAndCrop!: ElementRef;
@@ -24,13 +31,13 @@ export class DragAndDropComponent {
 
     const items = Array.from(event.dataTransfer?.items || []);
     const fileHandlesPromises = items
-      .filter((item) => item.kind === 'file')
-      .map((item) =>
+      .filter(item => item.kind === 'file')
+      .map(item =>
         this.supportsFileSystemAccessAPI
           ? (item as any).getAsFileSystemHandle()
           : this.supportsWebkitGetAsEntry
-          ? (item as any).webkitGetAsEntry()
-          : item.getAsFile()
+            ? (item as any).webkitGetAsEntry()
+            : item.getAsFile()
       );
 
     const files: File[] = [];
@@ -52,5 +59,4 @@ export class DragAndDropComponent {
 
     this.handleFiles.emit(files);
   }
-
 }

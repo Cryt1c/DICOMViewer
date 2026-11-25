@@ -1,4 +1,5 @@
 import { ComponentFixture, TestBed } from '@angular/core/testing';
+import { signal } from '@angular/core';
 import { DicomRendererComponent } from './dicom-renderer.component';
 
 describe('DicomRendererComponent', () => {
@@ -12,6 +13,8 @@ describe('DicomRendererComponent', () => {
 
     fixture = TestBed.createComponent(DicomRendererComponent);
     component = fixture.componentInstance;
+    component.dicomViewer = signal(null);
+    component.metaData = signal(null);
     fixture.detectChanges();
   });
 

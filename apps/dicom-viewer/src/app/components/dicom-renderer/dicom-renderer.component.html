@@ -1,56 +1,24 @@
-<div class="content" [class.fullscreen-container]="isFullscreen">
-  <div
-    id="canvas-container"
-    class="canvas-wrapper"
-    (wheel)="handleWheel($event)">
-    <canvas id="viewer-canvas" width="512" height="512"></canvas>
-  </div>
+<div
+  class="content"
+  [class.fullscreen-container]="isFullscreen"
+  (window:resize)="onResize()">
   @if (metaData()?.total) {
-    @if (metaData()!.seriesTotal > 1) {
-      <mat-slider
-        min="1"
-        [max]="metaData() ? metaData()!.seriesTotal : 1"
-        step="1"
-        [discrete]="true">
-        <input
-          matSliderThumb
-          [value]="currentIndex()"
-          (input)="onInputChange($event)"
-          (wheel)="handleWheel($event)" />
-      </mat-slider>
-    }
-    <div class="controls">
-      <mat-form-field>
-        <mat-select
-          [value]="metaData()?.mprOrientation ?? orientation.Axial"
-          (selectionChange)="onMprOrientationChange($event)">
-          <mat-option [value]="0">Axial</mat-option>
-          <mat-option [value]="1">Coronal</mat-option>
-          <mat-option [value]="2">Sagittal</mat-option>
-        </mat-select>
-      </mat-form-field>
-      <span
-        [matTooltip]="gpuUnavailableTooltip"
-        [matTooltipDisabled]="gpuAvailable()"
-        matTooltipPosition="above">
-        <button
-          mat-stroked-button
-          type="button"
-          [disabled]="!gpuAvailable()"
-          (click)="toggleComputeBackend()">
-          {{ computeBackend() === 'gpu' ? 'Switch to CPU' : 'Switch to GPU' }}
-        </button>
-      </span>
+    <div class="mpr-grid">
+      @for (view of orientations; track view.name) {
+        <div class="mpr-cell">
+          <div #viewportElement class="cornerstone-element"></div>
+          <span class="orientation-label">{{ view.name }}</span>
+          <span class="slice-label">
+            Slice {{ sliceInfo()[view.name] + 1 }}/{{ metaData()?.seriesTotal }}
+          </span>
+        </div>
+      }
     </div>
-    @if (!isFullscreen) {
-      <br />
-      <div class="meta-data">
-        Showing image {{ currentIndex() }} of {{ metaData()?.seriesTotal }} in
-        volume. <br />
-      </div>
-    }
-  }
-  @if (metaData()?.total) {
+    <div class="meta-data">
+      {{ metaData()?.seriesTotal }} slices loaded. Drag = crosshairs, Shift+drag
+      = rotate, right-click drag = window/level, wheel = zoom, Ctrl+drag =
+      scroll.
+    </div>
     <button
       mat-icon-button
       class="fullscreen-btn"
@@ -58,5 +26,18 @@
       [title]="isFullscreen ? 'Exit fullscreen (Esc)' : 'Fullscreen (F)'">
       <mat-icon>{{ isFullscreen ? 'fullscreen_exit' : 'fullscreen' }}</mat-icon>
     </button>
+  } @else {
+    <div class="placeholder">
+      @if (isLoading()) {
+        <mat-progress-spinner mode="indeterminate" />
+      } @else {
+        <p>Drop DICOM files or use the picker to load a series.</p>
+      }
+    </div>
+  }
+  @if (isLoading()) {
+    <div class="loading-overlay">
+      <mat-progress-spinner mode="indeterminate" />
+    </div>
   }
 </div>

@@ -560,22 +560,17 @@ name = "dicom-viewer-rs"
 version = "0.1.0"
 dependencies = [
  "console_error_panic_hook",
- "dicom-core",
  "dicom-dictionary-std",
  "dicom-object",
- "dicom-pixeldata",
  "dicom-volume",
- "futures",
  "js-sys",
+ "ndarray",
+ "rayon",
  "serde",
  "serde-wasm-bindgen",
- "thiserror 2.0.17",
  "tracing",
  "tracing-wasm",
  "wasm-bindgen",
- "wasm-bindgen-futures",
- "web-sys",
- "web-time",
 ]
 
 [[package]]
@@ -1004,6 +999,7 @@ version = "2.7.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6ea2d84b969582b4b1864a92dc5d27cd2b77b622a8d79306834f1be5ba20d84b"
 dependencies = [
+ "bytemuck",
  "cfg-if",
  "crunchy",
  "num-traits",
