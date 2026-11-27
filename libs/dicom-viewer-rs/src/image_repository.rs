@@ -193,13 +193,22 @@ impl ImageRepository {
         for (slice, frame) in ordered.iter().enumerate() {
             data.slice_mut(s![slice, .., ..]).assign(&frame.pixels);
         }
+
+        // The depth-axis spacing drives the isotropic resampling of coronal
+        // and sagittal slices. SliceThickness is unreliable for this (e.g.
+        // 870 mm on a 2-slice localizer resamples the depth axis by ~1600x,
+        // smearing two slices into thousands of near-duplicate rows), so
+        // prefer the real slice spacing from ImagePositionPatient when the
+        // frames are actually stacked along z, and cap the upsample factor
+        // otherwise.
+        let z_spacing = real_slice_spacing(&ordered)
+            .unwrap_or(slice_thickness)
+            .min(MAX_Z_UPSAMPLE_FACTOR * spacing_row.min(spacing_col));
+
         // Volume::new expects spacing as (x, y, z). PixelSpacing is
         // (row spacing, column spacing): row spacing is the vertical
         // distance along Y, column spacing the horizontal distance along X.
-        Some(Volume::new(
-            data,
-            (spacing_col, spacing_row, slice_thickness),
-        ))
+        Some(Volume::new(data, (spacing_col, spacing_row, z_spacing)))
     }
 
     pub fn first_volume_key(&self) -> Option<String> {
@@ -327,5 +336,136 @@ impl ImageRepository {
             .volume
             .get_image_from_axis(index, orientation, Interpolation::Linear, gpu_interpolator)
             .await
+    }
+}
+
+/// Upsampling limit for the depth axis, in units of the in-plane spacing.
+///
+/// Legit CT/MR geometries resample the depth axis by ~2-7x (slice thickness
+/// vs in-plane spacing); anything beyond this heuristic bound means the
+/// SliceThickness tag does not describe a stackable volume (localizers,
+/// dose reports, bogus tags).
+const MAX_Z_UPSAMPLE_FACTOR: f32 = 8.0;
+
+/// The real spacing between consecutive slices along the slice normal.
+///
+/// Returns `None` when any frame lacks `ImagePositionPatient`, or when the
+/// frames are not stacked along z (all at the same position, e.g. temporal
+/// series or orthogonal localizers): such series have no meaningful slice
+/// spacing and the caller should fall back to `SliceThickness`.
+fn real_slice_spacing(ordered: &[&PendingFrame]) -> Option<f32> {
+    let collected: Option<Vec<f32>> = ordered
+        .windows(2)
+        .map(|window| Some((window[0].image_position_z? - window[1].image_position_z?).abs()))
+        .collect();
+    let mut diffs = collected?;
+    // A single frame yields no consecutive pairs; fall back to thickness.
+    if diffs.is_empty() || diffs.iter().any(|diff| *diff <= f32::EPSILON) {
+        return None;
+    }
+    diffs.sort_by(|a, b| a.partial_cmp(b).unwrap_or(Ordering::Equal));
+    let mid = diffs.len() / 2;
+    Some(if diffs.len() % 2 == 1 {
+        diffs[mid]
+    } else {
+        (diffs[mid - 1] + diffs[mid]) / 2.0
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn frame(z: Option<f32>, thickness: Option<f32>) -> PendingFrame {
+        PendingFrame {
+            acquisition_number: None,
+            image_position_z: z,
+            order: 0.0,
+            pixel_spacing_row: Some(0.545455),
+            pixel_spacing_col: Some(0.596847),
+            slice_thickness: thickness,
+            pixels: Array2::zeros((4, 8)),
+        }
+    }
+
+    #[test]
+    fn real_spacing_used_when_slices_stacked() {
+        let frames = vec![
+            frame(Some(0.0), Some(99.0)),
+            frame(Some(2.5), Some(99.0)),
+            frame(Some(5.0), Some(99.0)),
+        ];
+        let ordered: Vec<&PendingFrame> = frames.iter().collect();
+        assert_eq!(real_slice_spacing(&ordered), Some(2.5));
+    }
+
+    #[test]
+    fn thickness_fallback_for_non_stacked_frames() {
+        // Localizer-style series: all slices at the same z position.
+        let frames = vec![
+            frame(Some(70.0), Some(870.0)),
+            frame(Some(70.0), Some(870.0)),
+        ];
+        let ordered: Vec<&PendingFrame> = frames.iter().collect();
+        assert_eq!(real_slice_spacing(&ordered), None);
+    }
+
+    #[test]
+    fn thickness_fallback_for_single_frame_series() {
+        // Regression: one slice yields no consecutive pairs; the even-length
+        // median branch previously underflowed (index 4294967295 into an
+        // empty vec) and panicked inside finish_read.
+        let frames = vec![frame(Some(70.0), Some(870.0))];
+        let ordered: Vec<&PendingFrame> = frames.iter().collect();
+        assert_eq!(real_slice_spacing(&ordered), None);
+
+        let volume = ImageRepository::build_volume(&frames).expect("volume");
+        assert!(
+            volume.spacing.2 <= MAX_Z_UPSAMPLE_FACTOR * 0.545455 + 1e-4,
+            "z spacing {} exceeds cap",
+            volume.spacing.2
+        );
+    }
+
+    #[test]
+    fn thickness_fallback_without_positions() {
+        let frames = vec![frame(None, Some(870.0)), frame(None, Some(870.0))];
+        let ordered: Vec<&PendingFrame> = frames.iter().collect();
+        assert_eq!(real_slice_spacing(&ordered), None);
+    }
+
+    #[test]
+    fn build_volume_caps_bogus_thickness() {
+        // Two "slices" at the same z with an absurd thickness tag: the depth
+        // axis must not be resampled by ~1600x (this produced the streaky
+        // coronal artifact). 870 mm capped at 8x in-plane spacing.
+        let frames = vec![
+            frame(Some(70.0), Some(870.0)),
+            frame(Some(70.0), Some(870.0)),
+        ];
+        let volume = ImageRepository::build_volume(&frames).expect("volume");
+        let z_spacing = volume.spacing.2;
+        assert!(
+            z_spacing <= MAX_Z_UPSAMPLE_FACTOR * 0.545455 + 1e-4,
+            "z spacing {z_spacing} exceeds cap"
+        );
+        // Resampled depth = depth x z_spacing / min in-plane spacing, so with
+        // the cap it can never exceed 8x the native slice count.
+        assert!(
+            volume.interpolated_dim.0 as usize <= 8 * frames.len(),
+            "resampled depth {} too tall",
+            volume.interpolated_dim.0
+        );
+    }
+
+    #[test]
+    fn build_volume_uses_real_spacing_over_thickness() {
+        let frames = vec![
+            frame(Some(10.0), Some(99.0)),
+            frame(Some(12.5), Some(99.0)),
+            frame(Some(15.0), Some(99.0)),
+        ];
+        let volume = ImageRepository::build_volume(&frames).expect("volume");
+        assert_eq!(volume.spacing.2, 2.5);
     }
 }

@@ -157,8 +157,11 @@ fn extract_meta(
         .map(|time| time.to_string());
     let modality = optional_string_element(dicom_object, tags::MODALITY);
     let body_part_examined = optional_string_element(dicom_object, tags::BODY_PART_EXAMINED);
-    let sop_instance_uid =
-        string_element_or(dicom_object, tags::SOP_INSTANCE_UID, UNKNOWN_SOP_INSTANCE_UID);
+    let sop_instance_uid = string_element_or(
+        dicom_object,
+        tags::SOP_INSTANCE_UID,
+        UNKNOWN_SOP_INSTANCE_UID,
+    );
     let instance_number = dicom_object
         .element(tags::INSTANCE_NUMBER)
         .ok()

@@ -142,7 +142,10 @@ impl DicomViewer {
     }
 
     #[wasm_bindgen]
-    pub async fn set_current_series_instance_uid(&mut self, series_instance_uid: String) -> JsValue {
+    pub async fn set_current_series_instance_uid(
+        &mut self,
+        series_instance_uid: String,
+    ) -> JsValue {
         self.metadata.current_series_instance_uid = Some(series_instance_uid);
         self.metadata.series_total = self.image_repository.get_total_from_axis(
             &self.metadata.current_series_instance_uid,
