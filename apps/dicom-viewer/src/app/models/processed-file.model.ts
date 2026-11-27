@@ -16,6 +16,11 @@ export interface ProcessedFileMeta {
   sop_instance_uid: string;
   instance_number: number | null;
   table_position: number | null;
+  /** Z coordinate of ImagePositionPatient, the physical sort key. */
+  image_position_z: number | null;
+  pixel_spacing_row: number | null;
+  pixel_spacing_col: number | null;
+  slice_thickness: number | null;
 }
 
 export interface DecodeWorkerRequest {
@@ -28,7 +33,8 @@ export interface DecodeWorkerResult {
   type: 'result';
   id: number;
   meta: ProcessedFileMeta;
-  luma: ArrayBuffer;
+  /** Decoded u16 pixels, row-major, `meta.width` x `meta.height`. */
+  frame: ArrayBuffer;
   readMs: number;
   parseMs: number;
   decodeMs: number;

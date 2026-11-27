@@ -37,22 +37,22 @@ addEventListener(
       const decodeStart = performance.now();
       const processed = parsed.decode();
       const meta = processed.meta() as ProcessedFileMeta;
-      const luma = processed.luma();
+      const frame = processed.frame();
       processed.free();
       parsed.free();
       const decodeMs = performance.now() - decodeStart;
 
-      const lumaBuffer = luma.slice().buffer;
+      const frameBuffer = frame.slice().buffer;
       const response: DecodeWorkerResponse = {
         type: 'result',
         id: data.id,
         meta,
-        luma: lumaBuffer,
+        frame: frameBuffer,
         readMs,
         parseMs,
         decodeMs,
       };
-      postMessage(response, [lumaBuffer]);
+      postMessage(response, [frameBuffer]);
     } catch (error: unknown) {
       const response: DecodeWorkerResponse = {
         type: 'error',

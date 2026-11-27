@@ -9,11 +9,9 @@ import {
   WritableSignal,
 } from '@angular/core';
 import { CommonModule } from '@angular/common';
-import {
-  DicomViewer,
-  MetaData,
-} from '../../../../../../dist/dicom-viewer-rs/dicom_viewer_rs';
+import { DicomViewer } from '../../../../../../dist/dicom-viewer-rs/dicom_viewer_rs';
 import { DicomHierarchy } from '../../models/dicom-hierarchy.model';
+import { ViewerMetadata } from '../../models/viewer-metadata.model';
 import { MatProgressSpinnerModule } from '@angular/material/progress-spinner';
 import { DragAndDropComponent } from '../drag-and-drop/drag-and-drop';
 import { MatButtonModule } from '@angular/material/button';
@@ -23,6 +21,7 @@ import {
   filterDicomFiles,
   ProcessFilesOutcome,
 } from '../../services/decode-pool.service';
+import { WasmTaskQueue } from '../../services/wasm-task-queue';
 
 @Component({
   selector: 'image-picker',
@@ -42,14 +41,14 @@ export class ImagePickerComponent {
   private pool = inject(DecodePoolService);
   singleThreaded: WritableSignal<boolean> = signal(false);
   @Input({ required: true }) dicomViewer!: Signal<DicomViewer | null>;
-  @Input({ required: true }) metadata!: Signal<MetaData | null>;
   @Input({ required: true })
   dicomHierarchy!: WritableSignal<DicomHierarchy | null>;
-  @Output() getMetadata = new EventEmitter<null>();
+  @Output() metadataChange = new EventEmitter<ViewerMetadata>();
   @Output() openSnackBar = new EventEmitter<{
     message: string;
     action: string;
   }>();
+  private taskQueue = inject(WasmTaskQueue);
 
   async handleFiles(files: File[]): Promise<void> {
     const dicomViewer = this.dicomViewer();
@@ -73,28 +72,42 @@ export class ImagePickerComponent {
         );
       }
 
-      dicomViewer.begin_read();
-      for (const file of outcome.ok) {
-        dicomViewer.add_processed_file(file.meta, new Uint8Array(file.luma));
-      }
-      dicomViewer.finish_read();
-      const totalMs = performance.now() - start;
+      // All wasm viewer calls are serialized through the task queue: a
+      // suspended async render would otherwise trip wasm-bindgen's
+      // recursive-borrow guard.
+      const { metadata, dicomHierarchy } = await this.taskQueue.run(
+        async () => {
+          dicomViewer.begin_read();
+          for (const file of outcome.ok) {
+            dicomViewer.add_processed_file(
+              file.meta,
+              new Uint16Array(file.frame)
+            );
+          }
+          dicomViewer.finish_read();
+          const metadata: ViewerMetadata =
+            await dicomViewer.render_image_at_center();
+          return {
+            metadata,
+            dicomHierarchy: dicomViewer.get_dicom_hierarchy(),
+          };
+        }
+      );
 
+      const totalMs = performance.now() - start;
       console.log(
         `dicom load: ${outcome.ok.length}/${dicom.length} files | file reading Σ${outcome.readMs.toFixed(0)}ms, parsing Σ${outcome.parseMs.toFixed(0)}ms, decoding Σ${outcome.decodeMs.toFixed(0)}ms, total ${totalMs.toFixed(0)}ms`
       );
 
-      dicomViewer.render_image_at_index(0);
-      let dicomHierarchy: DicomHierarchy = dicomViewer.get_dicom_hierarchy();
       this.dicomHierarchy.set(dicomHierarchy);
-      this.getMetadata.emit();
+      this.metadataChange.emit(metadata);
       const failedSuffix =
         outcome.failed.length > 0 ? `, ${outcome.failed.length} failed` : '';
       const skippedSuffix = skipped > 0 ? `, ${skipped} non-DICOM skipped` : '';
       this.openSnackBar.emit({
         message:
           '✅ ' +
-          this.metadata()?.total +
+          metadata.total +
           ' files successfully loaded' +
           failedSuffix +
           skippedSuffix,
@@ -102,7 +115,10 @@ export class ImagePickerComponent {
       });
     } catch (error: any) {
       this.dicomHierarchy.set(null);
-      this.getMetadata.emit();
+      const metadata: ViewerMetadata = await this.taskQueue.run(() =>
+        dicomViewer.get_metadata()
+      );
+      this.metadataChange.emit(metadata);
       this.openSnackBar.emit({
         message: '⚠️ Could not load files: ' + error.message,
         action: 'Close',

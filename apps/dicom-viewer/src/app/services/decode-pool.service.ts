@@ -11,7 +11,7 @@ import {
 export interface ProcessedFileResult {
   id: number;
   meta: ProcessedFileMeta;
-  luma: ArrayBuffer;
+  frame: ArrayBuffer;
 }
 
 export interface ProcessFilesOutcome {
@@ -150,7 +150,7 @@ export class DecodePoolService {
             outcome.ok.push({
               id: message.id,
               meta: message.meta,
-              luma: message.luma,
+              frame: message.frame,
             });
             outcome.readMs += message.readMs;
             outcome.parseMs += message.parseMs;
@@ -209,7 +209,7 @@ export class DecodePoolService {
         const decodeStart = performance.now();
         const processed = parsed.decode();
         const meta = processed.meta() as ProcessedFileMeta;
-        const luma = processed.luma();
+        const frame = processed.frame();
         processed.free();
         parsed.free();
         outcome.decodeMs += performance.now() - decodeStart;
@@ -217,7 +217,7 @@ export class DecodePoolService {
         outcome.ok.push({
           id: outcome.ok.length,
           meta,
-          luma: luma.slice().buffer,
+          frame: frame.slice().buffer,
         });
       } catch (error: unknown) {
         outcome.failed.push({
