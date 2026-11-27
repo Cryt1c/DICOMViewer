@@ -579,7 +579,9 @@ dependencies = [
 
 [[package]]
 name = "dicom-volume"
-version = "0.1.3"
+version = "0.2.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "40e1d0251dabcb7b7c16fdcc603b95f3512656a648d4f3309b2d99c1b02e9df7"
 dependencies = [
  "bytemuck",
  "dicom",
