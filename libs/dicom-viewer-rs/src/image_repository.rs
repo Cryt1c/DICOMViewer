@@ -193,7 +193,13 @@ impl ImageRepository {
         for (slice, frame) in ordered.iter().enumerate() {
             data.slice_mut(s![slice, .., ..]).assign(&frame.pixels);
         }
-        Some(Volume::new(data, (spacing_row, spacing_col, slice_thickness)))
+        // Volume::new expects spacing as (x, y, z). PixelSpacing is
+        // (row spacing, column spacing): row spacing is the vertical
+        // distance along Y, column spacing the horizontal distance along X.
+        Some(Volume::new(
+            data,
+            (spacing_col, spacing_row, slice_thickness),
+        ))
     }
 
     pub fn first_volume_key(&self) -> Option<String> {
