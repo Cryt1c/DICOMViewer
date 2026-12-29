@@ -3,11 +3,11 @@
     <mat-tree-node *matTreeNodeDef="let node" matTreeNodePadding>
       {{ node.type }}:
       @if (selectedKey() === node.key) {
-        <button mat-stroked-button (click)="handleNodeClick(node.key)">
+        <button mat-stroked-button (click)="handleNodeClick(node)">
           {{ node.label }}
         </button>
       } @else {
-        <button mat-button (click)="handleNodeClick(node.key)">
+        <button mat-button (click)="handleNodeClick(node)">
           {{ node.label }}
         </button>
       }

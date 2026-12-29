@@ -14,6 +14,7 @@ import { ViewerMetadata } from '../../models/viewer-metadata.model';
 import { MatProgressSpinnerModule } from '@angular/material/progress-spinner';
 import { DragAndDropComponent } from '../drag-and-drop/drag-and-drop';
 import { MatButtonModule } from '@angular/material/button';
+import { MatMenuModule } from '@angular/material/menu';
 
 @Component({
   selector: 'image-picker',
@@ -21,6 +22,7 @@ import { MatButtonModule } from '@angular/material/button';
     CommonModule,
     MatProgressSpinnerModule,
     MatButtonModule,
+    MatMenuModule,
     DragAndDropComponent,
   ],
   templateUrl: './image-picker.html',

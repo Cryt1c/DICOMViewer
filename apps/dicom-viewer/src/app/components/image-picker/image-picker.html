@@ -3,12 +3,8 @@
     @if (loading()) {
     <mat-spinner diameter="48"> </mat-spinner>
     } @else {
-    <button type="button" mat-flat-button (click)="fileinput.click()">
-      Select file(s)
-    </button>
-    or
-    <button type="button" mat-flat-button (click)="folderinput.click()">
-      Select folder
+    <button type="button" mat-flat-button [matMenuTriggerFor]="loadMenu">
+      Load DICOM files
     </button>
     or Drop file(s) here:
     <drag-and-drop (handleFiles)="handleFiles($event)"> </drag-and-drop>
@@ -17,6 +13,14 @@
     </p>
     }
   </div>
+  <mat-menu #loadMenu="matMenu">
+    <button type="button" mat-menu-item (click)="fileinput.click()">
+      Select file(s)
+    </button>
+    <button type="button" mat-menu-item (click)="folderinput.click()">
+      Select folder
+    </button>
+  </mat-menu>
   <input
     #folderinput
     webkitdirectory

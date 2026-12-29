@@ -11,6 +11,7 @@ use std::collections::BTreeMap;
 /// `u16` slice data to JS through `DicomViewer::get_slice`.
 pub struct ImageRepository {
     volumes: BTreeMap<String, VolumeEntry>,
+    geometries: BTreeMap<String, SeriesGeometry>,
 }
 
 /// One assembled series volume plus lazily computed global min/max.
@@ -32,11 +33,28 @@ pub struct RawSlice {
     pub cols: usize,
 }
 
+/// Frame geometry of one series volume, taken from its DICOM objects.
+///
+/// `origin` is the `ImagePositionPatient` of the slice served at index 0
+/// (feet-to-head order, i.e. the smallest z after the volume's descending
+/// sort), and `slice_spacing` the measured distance between consecutive
+/// slice positions - as opposed to `SliceThickness`, which is the thickness
+/// of one slice, not the distance to the next one.
+#[derive(Clone)]
+pub struct SeriesGeometry {
+    /// Row/column direction cosines (`ImageOrientationPatient`).
+    pub orientation: [f32; 6],
+    /// Position of the slice at index 0 (`ImagePositionPatient`).
+    pub origin: [f32; 3],
+    /// Measured distance between slices along the slice normal, mm.
+    pub slice_spacing: f32,
+}
+
 /// Geometry of one series volume.
 ///
 /// Spacing follows the DICOM convention: `row_spacing` is the distance
 /// between rows (vertical, mm), `col_spacing` between columns (horizontal,
-/// mm) and `slice_thickness` the distance between axial slices.
+/// mm) and `slice_thickness` the thickness of one slice.
 pub struct SeriesInfo {
     pub slice_count: usize,
     pub rows: usize,
@@ -44,6 +62,12 @@ pub struct SeriesInfo {
     pub row_spacing: f32,
     pub col_spacing: f32,
     pub slice_thickness: f32,
+    /// Row/column direction cosines (`ImageOrientationPatient`).
+    pub orientation: [f32; 6],
+    /// Position of the slice served at index 0 (`ImagePositionPatient`).
+    pub origin: [f32; 3],
+    /// Measured distance between slices along the slice normal, mm.
+    pub slice_spacing: f32,
     pub min_value: u16,
     pub max_value: u16,
     /// Whether the samples are stored signed (CT Hounsfield units). Signed
@@ -59,14 +83,20 @@ impl ImageRepository {
     pub fn new() -> Self {
         Self {
             volumes: BTreeMap::new(),
+            geometries: BTreeMap::new(),
         }
     }
 
-    pub fn add_volumes(&mut self, volumes: BTreeMap<String, Volume>) {
+    pub fn add_volumes(
+        &mut self,
+        volumes: BTreeMap<String, Volume>,
+        geometries: BTreeMap<String, SeriesGeometry>,
+    ) {
         self.volumes = volumes
             .into_iter()
             .map(|(key, volume)| (key, VolumeEntry { volume, min_max: None }))
             .collect();
+        self.geometries = geometries;
     }
 
     fn volume(&self, series_key: &str) -> Option<&Volume> {
@@ -118,6 +148,20 @@ impl ImageRepository {
         let default_window = self
             .volume(series_key)
             .and_then(|volume| volume.default_window);
+        let geometry = self
+            .geometries
+            .get(series_key)
+            .cloned()
+            .unwrap_or(SeriesGeometry {
+                orientation: [1.0, 0.0, 0.0, 0.0, 1.0, 0.0],
+                origin: [0.0, 0.0, 0.0],
+                slice_spacing: slice_thickness,
+            });
+        let slice_spacing = if geometry.slice_spacing.is_finite() && geometry.slice_spacing > 0.0 {
+            geometry.slice_spacing
+        } else {
+            slice_thickness
+        };
         Some(SeriesInfo {
             slice_count,
             rows,
@@ -125,6 +169,9 @@ impl ImageRepository {
             row_spacing,
             col_spacing,
             slice_thickness,
+            orientation: geometry.orientation,
+            origin: geometry.origin,
+            slice_spacing,
             min_value,
             max_value,
             signed,

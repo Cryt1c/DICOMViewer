@@ -30,6 +30,8 @@ export class DragAndDropComponent {
     event.preventDefault();
 
     const items = Array.from(event.dataTransfer?.items || []);
+    // Resolve handles synchronously per item: DataTransferItem entries
+    // become invalid once the handler awaits.
     const fileHandlesPromises = items
       .filter(item => item.kind === 'file')
       .map(item =>
@@ -42,21 +44,52 @@ export class DragAndDropComponent {
 
     const files: File[] = [];
 
-    for await (const handle of fileHandlesPromises) {
-      if (handle.kind === 'directory' || handle.isDirectory) {
-        console.log(`Directory: ${handle.name}`);
-      } else if (handle.name) {
-        const file = await handle.getFile();
-        files.push(file);
-        console.log(`File: ${handle.name}`);
-      } else if (handle instanceof File) {
-        files.push(handle);
-        console.log(`File instance: ${handle.name}`);
-      } else {
-        console.log(`Unknown entry:`, handle);
-      }
+    for (const handlePromise of fileHandlesPromises) {
+      await this.collectFiles(await handlePromise, files);
     }
 
     this.handleFiles.emit(files);
+  }
+
+  private async collectFiles(handle: any, files: File[]): Promise<void> {
+    if (!handle) {
+      return;
+    }
+    if (handle instanceof File) {
+      files.push(handle);
+    } else if (handle.kind === 'directory' || handle.isDirectory) {
+      await this.collectDirectory(handle, files);
+    } else if (handle.kind === 'file' || handle.isFile) {
+      files.push(await this.getFile(handle));
+    }
+  }
+
+  private async getFile(handle: any): Promise<File> {
+    if (typeof handle.getFile === 'function') {
+      return handle.getFile();
+    }
+    return new Promise<File>((resolve, reject) => handle.file(resolve, reject));
+  }
+
+  private async collectDirectory(dir: any, files: File[]): Promise<void> {
+    if (typeof dir.values === 'function') {
+      // FileSystemDirectoryHandle: async iterator over entries.
+      for await (const entry of dir.values()) {
+        await this.collectFiles(entry, files);
+      }
+    } else {
+      // FileSystemDirectoryEntry: readEntries returns at most 100
+      // entries per call, so keep reading until the batch is empty.
+      const reader = dir.createReader();
+      let batch: any[] = [];
+      do {
+        batch = await new Promise<any[]>((resolve, reject) =>
+          reader.readEntries(resolve, reject)
+        );
+        for (const entry of batch) {
+          await this.collectFiles(entry, files);
+        }
+      } while (batch.length > 0);
+    }
   }
 }

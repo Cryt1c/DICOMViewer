@@ -1,15 +1,32 @@
-<div
-  class="content"
-  [class.fullscreen-container]="isFullscreen"
-  (window:resize)="onResize()">
+<div class="content" [class.fullscreen-container]="isFullscreen">
   @if (metaData()?.total) {
+    <div class="viewport-controls">
+      @if (sliceInfo().axial.total > 0) {
+        <button
+          mat-icon-button
+          (click)="resetCornerstoneState()"
+          title="Reset views (crosshair, zoom, window/level)">
+          <mat-icon>restart_alt</mat-icon>
+        </button>
+      }
+      <button
+        mat-icon-button
+        (click)="fullscreenToggle.emit()"
+        [title]="isFullscreen ? 'Exit fullscreen (Esc)' : 'Fullscreen (F)'">
+        <mat-icon>{{
+          isFullscreen ? 'fullscreen_exit' : 'fullscreen'
+        }}</mat-icon>
+      </button>
+    </div>
     <div class="mpr-grid">
       @for (view of orientations; track view.name) {
         <div class="mpr-cell">
           <div #viewportElement class="cornerstone-element"></div>
           <span class="orientation-label">{{ view.name }}</span>
           <span class="slice-label">
-            Slice {{ sliceInfo()[view.name] + 1 }}/{{ sliceTotal(view.name) }}
+            Slice {{ sliceInfo()[view.name].index + 1 }}/{{
+              sliceInfo()[view.name].total
+            }}
           </span>
         </div>
       }
@@ -19,13 +36,6 @@
       = rotate, right-click drag = window/level, wheel = zoom, Ctrl+drag =
       scroll.
     </div>
-    <button
-      mat-icon-button
-      class="fullscreen-btn"
-      (click)="fullscreenToggle.emit()"
-      [title]="isFullscreen ? 'Exit fullscreen (Esc)' : 'Fullscreen (F)'">
-      <mat-icon>{{ isFullscreen ? 'fullscreen_exit' : 'fullscreen' }}</mat-icon>
-    </button>
   } @else {
     <div class="placeholder">
       @if (isLoading()) {

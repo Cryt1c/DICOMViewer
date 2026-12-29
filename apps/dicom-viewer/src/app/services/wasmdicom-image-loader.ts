@@ -24,6 +24,12 @@ export interface WasmSeriesInfo {
   rowSpacing: number;
   colSpacing: number;
   sliceThickness: number;
+  /** Row/column direction cosines (ImageOrientationPatient). */
+  orientation: number[] | null;
+  /** Position (ImagePositionPatient) of the slice served at index 0. */
+  origin: number[] | null;
+  /** Measured distance between slices along the slice normal, mm. */
+  sliceSpacing: number | null;
   minValue: number;
   maxValue: number;
   signed: boolean;
@@ -112,6 +118,44 @@ function parseImageId(imageId: string): { seriesKey: string; index: number } {
  * axial orientation this makes Cornerstone's slice-axis spacing come out
  * as the slice thickness.
  */
+
+/** Cross product of two 3D vectors. */
+function cross(a: number[], b: number[]): number[] {
+  return [
+    a[1] * b[2] - a[2] * b[1],
+    a[2] * b[0] - a[0] * b[2],
+    a[0] * b[1] - a[1] * b[0],
+  ];
+}
+
+/**
+ * Frame geometry of one series as Cornerstone3D needs it:
+ * orientation cosines, the position of slice 0 and the slice spacing,
+ * with axial-identity fallbacks for series that declare none.
+ */
+function frameGeometry(info: WasmSeriesInfo): {
+  rowCosines: number[];
+  colCosines: number[];
+  sliceNormal: number[];
+  origin: number[];
+  sliceSpacing: number;
+} {
+  const rowCosines = info.orientation?.slice(0, 3) ?? [1, 0, 0];
+  const colCosines = info.orientation?.slice(3, 6) ?? [0, 1, 0];
+  const sliceNormal = cross(rowCosines, colCosines);
+  const sliceSpacing =
+    info.sliceSpacing && info.sliceSpacing > 0
+      ? info.sliceSpacing
+      : info.sliceThickness;
+  return {
+    rowCosines,
+    colCosines,
+    sliceNormal,
+    origin: info.origin ?? [0, 0, 0],
+    sliceSpacing,
+  };
+}
+
 function metadataProvider(type: string, imageId: string): unknown {
   if (!imageId.startsWith(`${WASMDICOM_SCHEME}:`)) {
     return;
@@ -123,17 +167,34 @@ function metadataProvider(type: string, imageId: string): unknown {
   }
 
   switch (type) {
-    case 'imagePlaneModule':
+    case 'imagePlaneModule': {
+      const { rowCosines, colCosines, sliceNormal, origin, sliceSpacing } =
+        frameGeometry(info);
+      // Slice positions advance along the slice normal: index 0 sits at
+      // the series origin, each following slice one spacing further.
+      const imagePositionPatient = [
+        origin[0] + index * sliceSpacing * sliceNormal[0],
+        origin[1] + index * sliceSpacing * sliceNormal[1],
+        origin[2] + index * sliceSpacing * sliceNormal[2],
+      ];
       return {
         frameOfReferenceUID: `wasmdicom-${seriesKey}`,
         rows: info.rows,
         columns: info.cols,
-        imageOrientationPatient: [1, 0, 0, 0, 1, 0],
-        imagePositionPatient: [0, 0, index * info.sliceThickness],
+        imageOrientationPatient: [...rowCosines, ...colCosines],
+        imagePositionPatient,
         pixelSpacing: [info.rowSpacing, info.colSpacing],
-        sliceThickness: info.sliceThickness,
-        sliceNormal: [0, 0, 1],
+        // Cornerstone3D uses `sliceThickness` as the depth extent of a
+        // single-slice volume (calculateSpacingBetweenImageIds prefers it
+        // over pixel spacing). Single-slice series often carry a
+        // meaningless thickness (e.g. 870 mm on a localizer), which
+        // stretches the slice over the whole viewport in the orthogonal
+        // views; omitting it makes Cornerstone fall back to the in-plane
+        // pixel spacing, rendering a ~1 px strip there instead.
+        ...(info.sliceCount > 1 ? { sliceThickness: info.sliceThickness } : {}),
+        sliceNormal,
       };
+    }
     case 'imagePixelModule':
       return {
         bitsAllocated: 16,
@@ -206,7 +267,10 @@ function wasmdicomImageLoader(
       windowWidth: upper - lower,
       photometricInterpretation: 'MONOCHROME2',
       sliceThickness: info.sliceThickness,
-      spacingBetweenSlices: info.sliceThickness,
+      spacingBetweenSlices:
+        info.sliceSpacing && info.sliceSpacing > 0
+          ? info.sliceSpacing
+          : info.sliceThickness,
       getPixelData: () => slice.data,
       sizeInBytes: slice.data.byteLength,
       // Only present so Cornerstone's voxel-manager setup can safely

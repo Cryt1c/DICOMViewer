@@ -28,7 +28,17 @@ main.fullscreen {
 mat-sidenav-content {
   display: flex;
   flex-direction: column;
-  align-items: center;
+  align-items: stretch;
+
+  // The renderer fills the sidenav content area, both normally and in
+  // fullscreen, so viewports can occupy the whole available space.
+  dicom-renderer {
+    flex: 1;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+  }
 }
 
 .footnote {

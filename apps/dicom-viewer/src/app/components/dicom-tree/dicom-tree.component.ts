@@ -123,13 +123,37 @@ export class DicomTreeComponent {
       }
     );
     setTimeout(() => {
-      this.tree.expandAll();
+      this.tree?.expandAll();
     });
     return dicomNodes;
   });
 
-  handleNodeClick(nodeKey: string): void {
-    this.setSeriesFilter.emit(nodeKey);
+  handleNodeClick(node: DicomNode): void {
+    const seriesKey = this.firstSeriesKey(node);
+    if (seriesKey) {
+      this.setSeriesFilter.emit(seriesKey);
+    }
+  }
+
+  /**
+   * Resolves a clicked node to the key of the volume to display.
+   *
+   * Series and acquisition nodes carry a volume key directly; patient and
+   * study nodes resolve to their first descendant series, so clicking them
+   * selects something renderable instead of passing an invalid key that
+   * would silently leave the previous series on screen.
+   */
+  private firstSeriesKey(node: DicomNode): string | null {
+    if (node.type === 'Series' || node.type === 'Acquisition') {
+      return node.key;
+    }
+    for (const child of node.children ?? []) {
+      const key = this.firstSeriesKey(child);
+      if (key) {
+        return key;
+      }
+    }
+    return null;
   }
 
   childrenAccessor = (node: DicomNode) => node.children ?? [];

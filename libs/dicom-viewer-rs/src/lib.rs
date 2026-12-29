@@ -4,7 +4,7 @@ use dicom_dictionary_std::tags;
 use dicom_hierarchy::DicomHierarchy;
 use dicom_object::{FileDicomObject, InMemDicomObject};
 use dicom_volume::{enums::SortBy, volume::Volume, volume_loader::VolumeLoader};
-use image_repository::{ImageRepository, SeriesInfo};
+use image_repository::{ImageRepository, SeriesGeometry, SeriesInfo};
 use js_sys::{Object, Reflect, Uint8Array, Uint16Array};
 use serde::Serialize;
 use wasm_bindgen::prelude::*;
@@ -19,6 +19,83 @@ fn acquisition_key(acquisition_number: Option<u16>) -> String {
     acquisition_number
         .map(|acquisition_number| acquisition_number.to_string())
         .unwrap_or_else(|| UNKNOWN_ACQUISITION_KEY.to_string())
+}
+
+/// Frame geometry of one volume group, extracted from its DICOM objects.
+///
+/// The Cornerstone3D metadata provider needs the real orientation cosines
+/// and the position of the first slice; hardcoding axial identity would
+/// mislabel every non-axial acquisition (e.g. a sagittal localizer).
+/// `slice_spacing` is measured from consecutive `ImagePositionPatient`
+/// values, because `SliceThickness` is the thickness of one slice, not the
+/// distance to the next one.
+fn series_geometry(
+    objects: &[FileDicomObject<InMemDicomObject>],
+    fallback_spacing: f32,
+) -> SeriesGeometry {
+    // Row/column direction cosines from the first object declaring them,
+    // identity (standard axial) otherwise.
+    let orientation: [f32; 6] = objects
+        .iter()
+        .find_map(|object| {
+            let values = object
+                .element(tags::IMAGE_ORIENTATION_PATIENT)
+                .ok()?
+                .to_multi_float32()
+                .ok()?;
+            (values.len() == 6).then(|| {
+                [
+                    values[0],
+                    values[1],
+                    values[2],
+                    values[3],
+                    values[4],
+                    values[5],
+                ]
+            })
+        })
+        .unwrap_or([1.0, 0.0, 0.0, 0.0, 1.0, 0.0]);
+
+    // Slice positions ascending along z: the volume stores them
+    // descending, and `get_slice` inverts the index, so the slice served
+    // at index 0 is the feet-most one (smallest z).
+    let mut positions: Vec<[f32; 3]> = objects
+        .iter()
+        .filter_map(|object| {
+            let values = object
+                .element(tags::IMAGE_POSITION_PATIENT)
+                .ok()?
+                .to_multi_float32()
+                .ok()?;
+            (values.len() == 3).then(|| [values[0], values[1], values[2]])
+        })
+        .collect();
+    positions.sort_by(|a, b| a[2].total_cmp(&b[2]));
+
+    let origin = positions.first().copied().unwrap_or([0.0, 0.0, 0.0]);
+    let slice_spacing = measured_spacing(&positions).unwrap_or(fallback_spacing);
+
+    SeriesGeometry {
+        orientation,
+        origin,
+        slice_spacing,
+    }
+}
+
+/// Mean distance between consecutive slice positions. `None` when there
+/// are fewer than two distinct positions (e.g. a single-slice series or a
+/// non-axial acquisition whose z does not vary).
+fn measured_spacing(positions: &[[f32; 3]]) -> Option<f32> {
+    let mut sum = 0.0;
+    let mut count = 0;
+    for pair in positions.windows(2) {
+        let delta = (pair[1][2] - pair[0][2]).abs();
+        if delta > f32::EPSILON {
+            sum += delta;
+            count += 1;
+        }
+    }
+    (count > 0).then(|| sum / count as f32)
 }
 
 /// WASM-side DICOM parser and volume store.
@@ -93,6 +170,12 @@ struct SeriesInfoJs {
     row_spacing: f32,
     col_spacing: f32,
     slice_thickness: f32,
+    /// Row/column direction cosines (`ImageOrientationPatient`).
+    orientation: [f32; 6],
+    /// Position of the slice served at index 0 (`ImagePositionPatient`).
+    origin: [f32; 3],
+    /// Measured distance between slices along the slice normal, mm.
+    slice_spacing: f32,
     min_value: u16,
     max_value: u16,
     signed: bool,
@@ -108,6 +191,9 @@ impl From<SeriesInfo> for SeriesInfoJs {
             row_spacing: info.row_spacing,
             col_spacing: info.col_spacing,
             slice_thickness: info.slice_thickness,
+            orientation: info.orientation,
+            origin: info.origin,
+            slice_spacing: info.slice_spacing,
             min_value: info.min_value,
             max_value: info.max_value,
             signed: info.signed,
@@ -175,6 +261,7 @@ impl DicomViewer {
             })
             .collect::<Result<(), JsError>>()?;
         let mut volumes: BTreeMap<String, Volume> = BTreeMap::new();
+        let mut geometries: BTreeMap<String, SeriesGeometry> = BTreeMap::new();
         for (series_instance_uid, objects) in dicom_objects {
             // Prefer sorting by ImagePositionPatient, but a series without
             // it (e.g. some ultrasounds or localizers) cannot be sorted
@@ -211,7 +298,10 @@ impl DicomViewer {
                                 ACQUISITION_KEY_SEPARATOR,
                                 acquisition_key(acquisition_number)
                             );
-                            volumes.insert(key, volume);
+                            let geometry =
+                                series_geometry(&objects, volume.spacing.2);
+                            volumes.insert(key.clone(), volume);
+                            geometries.insert(key, geometry);
                         }
                         Err(error) => {
                             tracing::warn!(
@@ -226,7 +316,9 @@ impl DicomViewer {
             } else if let Some(objects) = acquisitions.into_values().next() {
                 match VolumeLoader::load_from_dicom_objects(&objects, sort_by) {
                     Ok(volume) => {
-                        volumes.insert(series_instance_uid, volume);
+                        let geometry = series_geometry(&objects, volume.spacing.2);
+                        volumes.insert(series_instance_uid.clone(), volume);
+                        geometries.insert(series_instance_uid, geometry);
                     }
                     Err(error) => {
                         tracing::warn!(
@@ -246,7 +338,7 @@ impl DicomViewer {
             ));
         };
         let first_series_instance_uid = first_series_instance_uid.clone();
-        self.image_repository.add_volumes(volumes);
+        self.image_repository.add_volumes(volumes, geometries);
 
         self.metadata.current_series_instance_uid = Some(first_series_instance_uid.clone());
         self.metadata.series_total = self.image_repository.slice_count(&first_series_instance_uid);

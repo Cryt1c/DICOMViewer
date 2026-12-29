@@ -5,6 +5,7 @@ import {
   EventEmitter,
   inject,
   Input,
+  OnDestroy,
   Output,
   signal,
   Signal,
@@ -22,7 +23,6 @@ import { ViewerMetadata } from '../../models/viewer-metadata.model';
 import {
   defaultVoiRange,
   WasmdicomImageLoaderService,
-  WasmSeriesInfo,
 } from '../../services/wasmdicom-image-loader';
 
 const RENDERING_ENGINE_ID = 'mpr-rendering-engine';
@@ -60,7 +60,7 @@ type OrientationName = 'axial' | 'coronal' | 'sagittal';
   templateUrl: './dicom-renderer.component.html',
   styleUrl: './dicom-renderer.component.scss',
 })
-export class DicomRendererComponent {
+export class DicomRendererComponent implements OnDestroy {
   @Input({ required: true }) dicomViewer!: Signal<DicomViewer | null>;
   @Input({ required: true }) metaData!: Signal<ViewerMetadata | null>;
   @Input() isFullscreen = false;
@@ -86,23 +86,29 @@ export class DicomRendererComponent {
       orientation: cornerstone.Enums.OrientationAxis.SAGITTAL,
     },
   ];
-  sliceInfo = signal<Record<OrientationName, number>>({
-    axial: 0,
-    coronal: 0,
-    sagittal: 0,
-  });
+  sliceInfo = signal<Record<OrientationName, { index: number; total: number }>>(
+    {
+      axial: { index: 0, total: 0 },
+      coronal: { index: 0, total: 0 },
+      sagittal: { index: 0, total: 0 },
+    }
+  );
 
   private readonly viewportElements =
     viewChildren<ElementRef<HTMLDivElement>>('viewportElement');
+  private readonly hostElement = inject<ElementRef<HTMLElement>>(ElementRef);
   private readonly imageLoader = inject(WasmdicomImageLoaderService);
   private cornerstoneInitialized = false;
   private cameraModifiedListener: ((event: unknown) => void) | null = null;
+  private crosshairCenterListener: ((event: unknown) => void) | null = null;
   private renderingEngine: cornerstone.RenderingEngine | null = null;
   private toolGroup: cornerstoneTools.Types.IToolGroup | null = null;
   private loadedVolumeId: string | null = null;
   private loadedSeriesUid: string | null = null;
-  /** Geometry of the series shown last, for the per-orientation slice totals. */
-  private loadedSeriesInfo: WasmSeriesInfo | null = null;
+  /** Default VOI window of the series shown last, for state resets. */
+  private loadedVoiRange: { lower: number; upper: number } | null = null;
+  private resizeObserver: ResizeObserver | null = null;
+  private resizeScheduled = false;
 
   constructor() {
     effect(() => {
@@ -124,6 +130,25 @@ export class DicomRendererComponent {
         return;
       }
       void this.loadSeries(dicomViewer, seriesUid);
+    });
+    // The host element's size changes with fullscreen toggles (including
+    // the animated sidenav collapse) and window resizes. Cornerstone does
+    // not observe its elements itself, so drive `onResize` from here.
+    if (!this.resizeObserver) {
+      this.resizeObserver = new ResizeObserver(() => this.scheduleResize());
+      this.resizeObserver.observe(this.hostElement.nativeElement);
+    }
+  }
+
+  /** Coalesces the resize burst of an animated layout change into one. */
+  private scheduleResize(): void {
+    if (this.resizeScheduled) {
+      return;
+    }
+    this.resizeScheduled = true;
+    requestAnimationFrame(() => {
+      this.resizeScheduled = false;
+      this.onResize();
     });
   }
 
@@ -171,17 +196,19 @@ export class DicomRendererComponent {
         VIEWPORT_IDS
       );
       this.ensureToolGroup();
+      // Cornerstone does not auto-apply the voiLutModule window to volume
+      // actors; apply the same default the metadata provider advertises
+      // (soft-tissue window for signed CT, adaptive [min, max] for
+      // unsigned data) and remember it for state resets.
+      const voiRange = defaultVoiRange(info);
+      this.loadedVoiRange = voiRange;
       for (const { name, viewportId, orientation } of this.orientations) {
         const viewport = this.renderingEngine!.getViewport(
           viewportId
         ) as cornerstone.Types.IVolumeViewport;
         viewport.setOrientation(orientation);
         viewport.resetCamera();
-        // Cornerstone does not auto-apply the voiLutModule window to
-        // volume actors; set the same default the metadata provider
-        // advertises (soft-tissue window for signed CT, adaptive
-        // [min, max] for unsigned data).
-        viewport.setProperties({ voiRange: defaultVoiRange(info) });
+        viewport.setProperties({ voiRange });
       }
       // The previous volume is no longer referenced by any viewport, so
       // free its (potentially large) cache entry.
@@ -190,7 +217,6 @@ export class DicomRendererComponent {
       }
       this.loadedVolumeId = volumeId;
       this.loadedSeriesUid = seriesUid;
-      this.loadedSeriesInfo = info;
       this.updateSliceInfo();
       this.renderingEngine!.render();
     } finally {
@@ -209,6 +235,15 @@ export class DicomRendererComponent {
     cornerstone.eventTarget.addEventListener(
       cornerstone.Enums.Events.CAMERA_MODIFIED,
       this.cameraModifiedListener
+    );
+    // The CrosshairsTool moves the viewport cameras with
+    // `_ignoreFiredEvents` set, so CAMERA_MODIFIED never fires during a
+    // crosshair drag. It does emit CROSSHAIR_TOOL_CENTER_CHANGED on the
+    // same core eventTarget after the cameras have moved, though.
+    this.crosshairCenterListener = () => this.updateSliceInfo();
+    cornerstone.eventTarget.addEventListener(
+      cornerstoneTools.Enums.Events.CROSSHAIR_TOOL_CENTER_CHANGED,
+      this.crosshairCenterListener
     );
     this.cornerstoneInitialized = true;
   }
@@ -284,41 +319,53 @@ export class DicomRendererComponent {
     this.toolGroup = toolGroup;
   }
 
-  /** Reads the current slice index out of each viewport camera. */
+  /**
+   * Reads the current slice position out of each viewport camera.
+   *
+   * Index and total both come from the viewport itself: its slice axis
+   * depends on the volume's real orientation, so counting via the raw
+   * volume dimensions (`sliceCount`/`rows`/`cols`) would mislabel any
+   * non-axial acquisition. `getNumberOfSlices` exists at runtime but is
+   * missing from the typings, like other Cornerstone3D v5 gaps.
+   */
   private updateSliceInfo(): void {
     if (!this.renderingEngine) {
       return;
     }
-    const sliceIndex = (viewportId: string): number =>
-      (
-        this.renderingEngine!.getViewport(
-          viewportId
-        ) as cornerstone.Types.IVolumeViewport
-      ).getSliceIndex();
+    const sliceInfoOf = (viewportId: string) => {
+      const viewport = this.renderingEngine!.getViewport(
+        viewportId
+      ) as cornerstone.Types.IVolumeViewport & {
+        getNumberOfSlices: () => number | undefined;
+      };
+      // `getSliceIndex` returns NaN when the camera position cannot be
+      // mapped onto the slice axis (e.g. a one-slice series), so guard
+      // both bounds instead of clamping - `Math.max(NaN, 0)` is NaN.
+      const index = viewport.getSliceIndex();
+      return {
+        index: Number.isFinite(index) ? Math.max(index, 0) : 0,
+        total: viewport.getNumberOfSlices() ?? 0,
+      };
+    };
     this.sliceInfo.set({
-      axial: sliceIndex(AXIAL_VIEWPORT_ID),
-      coronal: sliceIndex(CORONAL_VIEWPORT_ID),
-      sagittal: sliceIndex(SAGITTAL_VIEWPORT_ID),
+      axial: sliceInfoOf(AXIAL_VIEWPORT_ID),
+      coronal: sliceInfoOf(CORONAL_VIEWPORT_ID),
+      sagittal: sliceInfoOf(SAGITTAL_VIEWPORT_ID),
     });
   }
 
   /**
-   * Slice count per orientation: axial slices along the volume z axis,
-   * coronal along rows (y) and sagittal along columns (x).
+   * Toggling fullscreen only swaps CSS classes - no browser resize event
+   * fires - so Cornerstone must be told explicitly. The ResizeObserver
+   * (attached in the constructor) fires once the fullscreen layout -
+   * including the animated sidenav collapse - has settled, and
+   * `onResize` then rebuilds the canvases at the new size with
+   * `keepCamera`, so resolution is restored and the crosshair stays at
+   * its anatomical position.
    */
-  sliceTotal(name: OrientationName): number {
-    const info = this.loadedSeriesInfo;
-    if (!info) {
-      return 0;
-    }
-    switch (name) {
-      case 'axial':
-        return info.sliceCount;
-      case 'coronal':
-        return info.rows;
-      case 'sagittal':
-        return info.cols;
-    }
+  ngOnDestroy(): void {
+    this.resizeObserver?.disconnect();
+    this.resizeObserver = null;
   }
 
   /** Re-renders Cornerstone's canvases after layout changes. */
@@ -326,7 +373,33 @@ export class DicomRendererComponent {
     if (!this.renderingEngine) {
       return;
     }
-    this.renderingEngine.resize();
+    // keepCamera = true rescales pan/zoom and camera (crosshair) position
+    // to the new element size instead of leaving them in stale pixel
+    // coordinates.
+    this.renderingEngine.resize(true, true);
+    this.renderingEngine.render();
+  }
+
+  /**
+   * Restores the initial Cornerstone3D state of all viewports: camera
+   * position (and with it the crosshair position, which the crosshairs
+   * tool derives from the camera), zoom, pan and the default
+   * window/level of the loaded series.
+   */
+  resetCornerstoneState(): void {
+    if (!this.renderingEngine) {
+      return;
+    }
+    for (const { viewportId } of this.orientations) {
+      const viewport = this.renderingEngine.getViewport(
+        viewportId
+      ) as cornerstone.Types.IVolumeViewport;
+      viewport.resetCamera();
+      if (this.loadedVoiRange) {
+        viewport.setProperties({ voiRange: this.loadedVoiRange });
+      }
+    }
+    this.updateSliceInfo();
     this.renderingEngine.render();
   }
 }
