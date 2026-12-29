@@ -1,7 +1,14 @@
-#drag-and-drop {
-  border: 1px dashed white;
-  font-size: 100px;
-  width: 100px;
-  height: 100px;
-  vertical-align: middle;
+:host {
+  display: block;
+  cursor: default;
+}
+
+/* Shared drop feedback; usages add their own frame (hero card vs. compact
+   row). Tinting on drag-over makes it obvious the drop will land. */
+:host.drag-over {
+  background: color-mix(
+    in srgb,
+    var(--mat-sys-primary, #00acc1) 12%,
+    transparent
+  );
 }

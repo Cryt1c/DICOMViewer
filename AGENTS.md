@@ -10,6 +10,8 @@ nx run dicom-viewer:test         # run Angular tests (Jasmine/Karma/Chrome)
 npx nx run dicom-viewer:format   # format: prettier --write apps/dicom-viewer/src/**/*.{ts,html,css,scss}
 ```
 
+- Use the dev build during development: `nx run dicom-viewer:serve-all` (dev server at localhost:4200 with WASM watch). Only run the production build when explicitly needed (e.g. deployment).
+
 ## Prerequisites
 
 - Rust 1.86+, `wasm-pack` installed, Node.js
@@ -29,8 +31,8 @@ npx nx run dicom-viewer:format   # format: prettier --write apps/dicom-viewer/sr
 - `DecodePoolService` (`apps/dicom-viewer/src/app/services/decode-pool.service.ts`) manages a **pull-based pool of decode workers** — each worker (`apps/dicom-viewer/src/app/workers/decode.worker.ts`) reads, parses and decodes one file at a time and asks for the next when done, so uneven file costs self-balance.
 - The WASM module is compiled **once on the main thread** (`WebAssembly.compileStreaming`) and the compiled artifact is handed to every worker via `postMessage`, so it is never re-compiled.
 - Files entering the pipeline are pre-filtered by the `DICM` magic at offset 128 (`filterDicomFiles`), so non-DICOM files in folder drops don't pollute the failure count.
-- Results flow back as `{ meta, pixels }` per file — the raw un-windowed `u16` frame plus geometry/hierarchy tags — and are assembled on the main thread via `dicomViewer.begin_read()` / `add_processed_file()` / `finish_read()`. `finish_read` applies the same sort/group/validate rules as the single-shot `read_files`, so both paths produce identical volumes.
-- `read_files` (all bytes in one call) and `processSequential()` (same per-file WASM calls as the pool, on the main thread) are single-threaded baselines for A/B comparison (toggle in the image picker).
+- Results flow back as `{ meta, pixels }` per file — the raw un-windowed `u16` frame plus geometry/hierarchy tags — and are assembled on the main thread via `dicomViewer.begin_read()` / `add_processed_file()` / `finish_read()`. `finish_read` applies the same sort/group/validate rules as the single-shot `read_files`, so both paths produce identical volumes. A first progressive-loading implementation (`progress_read` + renderer reload-on-growth) was reverted: reloading a live volume turned out to be the hard part (stale image-cache frames, volumeId reuse, frozen loads); if progressive loading is revisited, feed frames into an already-created Cornerstone streaming volume instead.
+- The worker pool is the only loading path; the single-threaded baseline (`processSequential`) and its toggle in the image picker have been removed. `read_files` remains a WASM-side single-shot entry point but is not called by the app.
 - Ranked further improvements live in `todos.md`.
 
 ## WASM <-> Angular boundary
@@ -64,6 +66,7 @@ npx nx run dicom-viewer:format   # format: prettier --write apps/dicom-viewer/sr
 
 ## Testing
 
+- Only run tests if explicitly requested — never run them automatically after changes.
 - Jasmine + Karma with Chrome. Tests use `TestBed.configureTestingModule({ imports: [AppComponent] })` pattern for standalone components.
 - Single run mode (`singleRun: true`). Coverage output to `./coverage/`.
 

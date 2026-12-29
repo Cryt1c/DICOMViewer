@@ -4,7 +4,9 @@
       *matTreeNodeDef="let node"
       matTreeNodePadding
       [matTreeNodePaddingIndent]="14">
-      {{ node.type }}:
+      <mat-icon [attr.aria-label]="node.type" class="tree-node-icon">
+        {{ iconFor(node) }}
+      </mat-icon>
       @if (selectedKey() === node.key) {
         <button mat-stroked-button (click)="handleNodeClick(node)">
           {{ node.label }}
@@ -21,7 +23,10 @@
       [matTreeNodePaddingIndent]="14"
       matTreeNodeToggle
       [cdkTreeNodeTypeaheadLabel]="node.label">
-      {{ node.type }}:<button
+      <mat-icon [attr.aria-label]="node.type" class="tree-node-icon">
+        {{ iconFor(node) }}
+      </mat-icon>
+      <button
         mat-icon-button
         matTreeNodeToggle
         [attr.aria-label]="'Toggle ' + node.label">

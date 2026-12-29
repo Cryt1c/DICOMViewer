@@ -1,12 +1,14 @@
 <main [class.fullscreen]="isFullscreen()">
   <mat-sidenav-container>
-    <mat-sidenav mode="side" [opened]="!isFullscreen()">
-      <image-picker
-        [dicomViewer]="dicomViewer"
-        [dicomHierarchy]="dicomHierarchy"
-        (metadataChange)="onMetadata($event)"
-        (openSnackBar)="openSnackBar($event)">
-      </image-picker>
+    <mat-sidenav mode="side" [opened]="!isFullscreen() && !!dicomHierarchy()">
+      @if (dicomHierarchy()) {
+        <image-picker
+          [dicomViewer]="dicomViewer"
+          [dicomHierarchy]="dicomHierarchy"
+          (metadataChange)="onMetadata($event)"
+          (openSnackBar)="openSnackBar($event)">
+        </image-picker>
+      }
       <dicom-tree
         [dicomHierarchy]="dicomHierarchy"
         [metaData]="metaData"
@@ -14,12 +16,23 @@
       </dicom-tree>
     </mat-sidenav>
     <mat-sidenav-content>
-      <dicom-renderer
-        [dicomViewer]="dicomViewer"
-        [metaData]="metaData"
-        [isFullscreen]="isFullscreen()"
-        (fullscreenToggle)="toggleFullscreen()">
-      </dicom-renderer>
+      @if (dicomHierarchy()) {
+        <dicom-renderer
+          [dicomViewer]="dicomViewer"
+          [metaData]="metaData"
+          [isFullscreen]="isFullscreen()"
+          (fullscreenToggle)="toggleFullscreen()">
+        </dicom-renderer>
+      } @else {
+        <!-- Nothing loaded yet: prominent drop zone in the middle. -->
+        <image-picker
+          centered
+          [dicomViewer]="dicomViewer"
+          [dicomHierarchy]="dicomHierarchy"
+          (metadataChange)="onMetadata($event)"
+          (openSnackBar)="openSnackBar($event)">
+        </image-picker>
+      }
     </mat-sidenav-content>
   </mat-sidenav-container>
   <div class="information">
@@ -28,6 +41,15 @@
       >Report issues</a
     >
   </div>
+  @if (windowDragOver()) {
+    <div class="drop-overlay">
+      <mat-icon aria-hidden="true">upload_file</mat-icon>
+      <p class="drop-overlay-title">Drop DICOM files or folders to load</p>
+      <p class="drop-overlay-subtitle">
+        Files are processed locally and never leave your device.
+      </p>
+    </div>
+  }
 </main>
 
 <router-outlet />

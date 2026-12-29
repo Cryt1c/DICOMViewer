@@ -152,6 +152,12 @@ pub struct ProcessedFile {
     pixels: Vec<u16>,
 }
 
+impl ProcessedFile {
+    pub(crate) fn parts(self) -> (ProcessedFileMeta, Vec<u16>) {
+        (self.meta, self.pixels)
+    }
+}
+
 #[wasm_bindgen]
 impl ProcessedFile {
     #[wasm_bindgen]
@@ -171,7 +177,7 @@ impl ProcessedFile {
 
 /// The decode error surfaced to workers as a plain message.
 #[derive(Debug)]
-enum DecodeError {
+pub(crate) enum DecodeError {
     PixelData(dicom_pixeldata::Error),
     MissingSeriesInstanceUid,
 }
@@ -193,7 +199,7 @@ impl From<dicom_pixeldata::Error> for DecodeError {
     }
 }
 
-fn decode_dicom_object(
+pub(crate) fn decode_dicom_object(
     dicom_object: &FileDicomObject<InMemDicomObject>,
 ) -> Result<ProcessedFile, DecodeError> {
     let pixel_data = dicom_object.decode_pixel_data()?;

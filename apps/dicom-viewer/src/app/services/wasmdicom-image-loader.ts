@@ -95,16 +95,24 @@ interface WasmSlice {
 
 const WASMDICOM_SCHEME = 'wasmdicom';
 const loadedSeries = new Map<string, WasmSeriesInfo>();
+/** Bumped per series registration, so re-registrations never reuse
+ * stale cached frames (slice `i` of a partial volume is a different
+ * slice than `i` of the final one). */
+let registrationCounter = 0;
 
 /** Builds the image id for one slice of a series. */
-export function wasmdicomImageId(seriesKey: string, index: number): string {
-  return `${WASMDICOM_SCHEME}:${seriesKey}:${index}`;
+export function wasmdicomImageId(
+  seriesKey: string,
+  index: number,
+  version = 0
+): string {
+  return `${WASMDICOM_SCHEME}:${seriesKey}:${index}@${version}`;
 }
 
 /** Extracts `{ seriesKey, index }` from a `wasmdicom:` image id. */
 function parseImageId(imageId: string): { seriesKey: string; index: number } {
-  const [, seriesKey, index] = imageId.split(':');
-  return { seriesKey, index: parseInt(index, 10) };
+  const [, seriesKey, rawIndex] = imageId.split(':');
+  return { seriesKey, index: parseInt(rawIndex.split('@')[0], 10) };
 }
 
 /**
@@ -186,12 +194,12 @@ function metadataProvider(type: string, imageId: string): unknown {
         pixelSpacing: [info.rowSpacing, info.colSpacing],
         // Cornerstone3D uses `sliceThickness` as the depth extent of a
         // single-slice volume (calculateSpacingBetweenImageIds prefers it
-        // over pixel spacing). Single-slice series often carry a
-        // meaningless thickness (e.g. 870 mm on a localizer), which
-        // stretches the slice over the whole viewport in the orthogonal
-        // views; omitting it makes Cornerstone fall back to the in-plane
-        // pixel spacing, rendering a ~1 px strip there instead.
-        ...(info.sliceCount > 1 ? { sliceThickness: info.sliceThickness } : {}),
+        // over pixel spacing). Omitting it for single-slice series makes
+        // Cornerstone fall back to the in-plane pixel spacing, rendering
+        // a ~1px strip in the orthogonal views - so it is always
+        // advertised; for single-slice volumes the WASM side already
+        // reports the in-plane extent as the thickness.
+        sliceThickness: info.sliceThickness,
         sliceNormal,
       };
     }
@@ -334,8 +342,12 @@ export class WasmdicomImageLoaderService {
   }> {
     const info = dicomViewer.get_series_info(seriesKey) as WasmSeriesInfo;
     loadedSeries.set(seriesKey, info);
+    // A fresh version per registration: progressive loading re-registers
+    // a series as it grows, and reusing index-only ids would serve the
+    // stale frames of the partial volume from the image cache.
+    const version = ++registrationCounter;
     const imageIds = Array.from({ length: info.sliceCount }, (_, index) =>
-      wasmdicomImageId(seriesKey, index)
+      wasmdicomImageId(seriesKey, index, version)
     );
     return { imageIds, info };
   }

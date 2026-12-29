@@ -105,6 +105,8 @@ export class DicomRendererComponent implements OnDestroy {
   private toolGroup: cornerstoneTools.Types.IToolGroup | null = null;
   private loadedVolumeId: string | null = null;
   private loadedSeriesUid: string | null = null;
+  /** Image ids of the volume shown last, freed on the next reload. */
+  private loadedImageIds: string[] = [];
   /** Default VOI window of the series shown last, for state resets. */
   private loadedVoiRange: { lower: number; upper: number } | null = null;
   private resizeObserver: ResizeObserver | null = null;
@@ -126,7 +128,7 @@ export class DicomRendererComponent implements OnDestroy {
       ) {
         return;
       }
-      if (seriesUid === this.loadedSeriesUid) {
+      if (seriesUid === this.loadedSeriesUid || this.isLoading()) {
         return;
       }
       void this.loadSeries(dicomViewer, seriesUid);
@@ -160,11 +162,18 @@ export class DicomRendererComponent implements OnDestroy {
     try {
       await this.initCornerstone();
       this.ensureRenderingEngine();
+      // The previous series' volume must not be reused if this one is
+      // re-registered later: drop it (and its cached frames) so the
+      // volume below is rebuilt from the current WASM state.
+      this.purgePreviousSeries();
       const { imageIds, info } = await this.imageLoader.registerSeries(
         dicomViewer,
         seriesUid
       );
-      const volumeId = `wasmdicom-volume-${seriesUid}`;
+      // The volume id includes the slice count so a re-registered series
+      // (e.g. after loading new files) never gets the stale, differently
+      // sized cached volume under the same id.
+      const volumeId = `wasmdicom-volume-${seriesUid}-${imageIds.length}`;
       const volume = (await cornerstone.volumeLoader.createAndCacheVolume(
         volumeId,
         {
@@ -184,7 +193,10 @@ export class DicomRendererComponent implements OnDestroy {
       ) => void;
       await new Promise<void>(resolve => {
         loadWithCallback(status => {
-          if (status.success && status.framesProcessed === imageIds.length) {
+          // Resolve once every frame was processed, even if some failed:
+          // waiting for `success` would leave the promise (and with it the
+          // whole renderer) stuck whenever a single frame errors.
+          if (status.framesProcessed === imageIds.length) {
             resolve();
           }
         });
@@ -210,18 +222,45 @@ export class DicomRendererComponent implements OnDestroy {
         viewport.resetCamera();
         viewport.setProperties({ voiRange });
       }
-      // The previous volume is no longer referenced by any viewport, so
-      // free its (potentially large) cache entry.
-      if (this.loadedVolumeId && this.loadedVolumeId !== volumeId) {
-        cornerstone.cache.removeVolumeLoadObject(this.loadedVolumeId);
-      }
+      // The previous series' cache entries were already freed in
+      // `purgePreviousSeries` before the new volume was created.
       this.loadedVolumeId = volumeId;
       this.loadedSeriesUid = seriesUid;
+      this.loadedImageIds = imageIds;
       this.updateSliceInfo();
       this.renderingEngine!.render();
     } finally {
       this.isLoading.set(false);
     }
+  }
+
+  /**
+   * Frees the previously shown volume and its cached frames.
+   *
+   * Progressive loading re-registers the same series with more slices, and
+   * `createAndCacheVolume` would otherwise return the old, smaller cached
+   * volume (its image ids also carry stale geometry in the image cache).
+   */
+  private purgePreviousSeries(): void {
+    if (this.loadedVolumeId) {
+      cornerstone.cache.removeVolumeLoadObject(this.loadedVolumeId);
+      this.loadedVolumeId = null;
+    }
+    const cache = cornerstone.cache as typeof cornerstone.cache & {
+      getImageLoadObject?: (imageId: string) => unknown;
+      removeImageLoadObject?: (imageId: string) => void;
+    };
+    for (const imageId of this.loadedImageIds) {
+      if (
+        typeof cache.getImageLoadObject === 'function' &&
+        typeof cache.removeImageLoadObject === 'function' &&
+        cache.getImageLoadObject(imageId)
+      ) {
+        cache.removeImageLoadObject(imageId);
+      }
+    }
+    this.loadedImageIds = [];
+    this.loadedSeriesUid = null;
   }
 
   private async initCornerstone(): Promise<void> {

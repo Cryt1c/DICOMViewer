@@ -4,6 +4,8 @@ import {
   Input,
   Output,
   Signal,
+  booleanAttribute,
+  computed,
   inject,
   signal,
   WritableSignal,
@@ -13,13 +15,15 @@ import { DicomViewer } from '../../../../../../dist/dicom-viewer-rs/dicom_viewer
 import { DicomHierarchy } from '../../models/dicom-hierarchy.model';
 import { ViewerMetadata } from '../../models/viewer-metadata.model';
 import { MatProgressSpinnerModule } from '@angular/material/progress-spinner';
+import { MatProgressBarModule } from '@angular/material/progress-bar';
 import { DragAndDropComponent } from '../drag-and-drop/drag-and-drop';
 import { MatButtonModule } from '@angular/material/button';
 import { MatMenuModule } from '@angular/material/menu';
-import { MatCheckboxModule } from '@angular/material/checkbox';
+import { MatIconModule } from '@angular/material/icon';
 import {
   DecodePoolService,
   filterDicomFiles,
+  DecodeProgress,
   ProcessFilesOutcome,
 } from '../../services/decode-pool.service';
 
@@ -28,9 +32,10 @@ import {
   imports: [
     CommonModule,
     MatProgressSpinnerModule,
+    MatProgressBarModule,
     MatButtonModule,
     MatMenuModule,
-    MatCheckboxModule,
+    MatIconModule,
     DragAndDropComponent,
   ],
   templateUrl: './image-picker.html',
@@ -38,8 +43,23 @@ import {
 })
 export class ImagePickerComponent {
   loading: WritableSignal<boolean | null> = signal(false);
+  /** Decode progress while loading, null before/after. */
+  progress: WritableSignal<DecodeProgress | null> = signal(null);
+  /** Per-file failures of the last load, shown in an expandable list. */
+  failedFiles: WritableSignal<{ name: string; message: string }[]> = signal(
+    []
+  );
+  loadingTitle = computed(() => {
+    const p = this.progress();
+    return p ? `Decoding ${p.done}/${p.total} files…` : 'Decoding DICOM files…';
+  });
+  progressPercent = computed(() => {
+    const p = this.progress();
+    return p && p.total > 0 ? (p.done / p.total) * 100 : 0;
+  });
   isDraggedOver: boolean = false;
-  singleThreaded: WritableSignal<boolean> = signal(false);
+  /** True = large first-run drop zone, false = compact toolbar row. */
+  @Input({ transform: booleanAttribute }) centered = false;
   private pool = inject(DecodePoolService);
   @Input({ required: true }) dicomViewer!: Signal<DicomViewer | null>;
   @Input({ required: true })
@@ -52,10 +72,14 @@ export class ImagePickerComponent {
 
   async handleFiles(files: File[]): Promise<void> {
     const dicomViewer = this.dicomViewer();
-    if (!dicomViewer) {
+    // A second drop during a running load would interleave two decodes;
+    // the drop targets are disabled meanwhile, this is the backstop.
+    if (!dicomViewer || this.loading()) {
       return;
     }
     this.loading.set(true);
+    this.progress.set(null);
+    this.failedFiles.set([]);
     try {
       const { dicom, skipped } = await filterDicomFiles(files);
       if (dicom.length === 0) {
@@ -63,18 +87,19 @@ export class ImagePickerComponent {
       }
 
       const start = performance.now();
-      const outcome: ProcessFilesOutcome = this.singleThreaded()
-        ? await this.pool.processSequential(dicom)
-        : await this.pool.process(dicom);
+      const outcome: ProcessFilesOutcome = await this.pool.process(
+        dicom,
+        progress => this.progress.set(progress)
+      );
       if (outcome.ok.length === 0) {
+        this.failedFiles.set(outcome.failed);
         throw new Error(
           outcome.failed[0]?.message ?? 'could not process any file'
         );
       }
 
       // Worker-decoded frames stream into the WASM store, which assembles
-      // them into one sorted 3D volume per series (or acquisition group) -
-      // exactly what the single-threaded `read_files` path builds.
+      // them into one sorted 3D volume per series (or acquisition group).
       dicomViewer.begin_read();
       for (const file of outcome.ok) {
         dicomViewer.add_processed_file(file.meta, file.pixels);
@@ -93,6 +118,7 @@ export class ImagePickerComponent {
       const failedSuffix =
         outcome.failed.length > 0 ? `, ${outcome.failed.length} failed` : '';
       const skippedSuffix = skipped > 0 ? `, ${skipped} non-DICOM skipped` : '';
+      this.failedFiles.set(outcome.failed);
       this.openSnackBar.emit({
         message:
           '✅ ' +
@@ -112,6 +138,7 @@ export class ImagePickerComponent {
       });
     } finally {
       this.loading.set(false);
+      this.progress.set(null);
     }
   }
 

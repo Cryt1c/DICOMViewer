@@ -24,3 +24,14 @@ mat-tree-node {
     display: none;
   }
 }
+
+// Node-type icon: fit the compact row and leave a little gap before the
+// toggle/label.
+mat-tree-node .tree-node-icon {
+  width: 16px;
+  height: 16px;
+  font-size: 16px;
+  line-height: 16px;
+  margin-right: 4px;
+  flex-shrink: 0;
+}

@@ -138,6 +138,15 @@ impl ImageRepository {
         }
     }
 
+    /// Volume keys with their slice counts (debugging/tests only).
+    #[cfg(test)]
+    pub(crate) fn debug_volumes(&self) -> Vec<(String, usize)> {
+        self.volumes
+            .iter()
+            .map(|(key, entry)| (key.clone(), entry.volume.dim().0))
+            .collect()
+    }
+
     /// Replaces the stored volumes (used by the single-threaded
     /// `read_files` path, which assembles everything in one go).
     pub fn add_volumes(
@@ -166,58 +175,20 @@ impl ImageRepository {
     /// otherwise (frames without the chosen tag are dropped); group by
     /// acquisition number; skip groups with inconsistent dimensions or
     /// missing spacing. Returns the number of staged frames.
+    ///
+    /// Volumes assembled by earlier `progress_staging` passes are
+    /// discarded: the complete frame set replaces every partial volume.
     pub fn finish_staging(&mut self) -> usize {
         let staged = std::mem::take(&mut self.staged);
+        self.volumes.clear();
+        self.geometries.clear();
+
         let mut total = 0;
-
-        for (series_instance_uid, frames) in staged {
+        for (series_instance_uid, frames) in &staged {
             total += frames.len();
-
-            // Frames whose pixel buffer does not match their declared
-            // dimensions would corrupt the assembled volume.
-            let valid: Vec<_> = frames
-                .into_iter()
-                .filter(|frame| {
-                    let expected = frame.rows as usize * frame.cols as usize;
-                    frame.rows > 0 && frame.cols > 0 && frame.pixels.len() == expected
-                })
-                .collect();
-            if valid.is_empty() {
-                warn!("skipping series {series_instance_uid}: no decodable frames");
-                continue;
-            }
-
-            let sort_by_position = valid
-                .iter()
-                .any(|frame| frame.image_position_patient.is_some());
-
-            let mut acquisitions: BTreeMap<Option<u16>, Vec<StagedFrame>> = BTreeMap::new();
-            for frame in valid {
-                acquisitions
-                    .entry(frame.acquisition_number)
-                    .or_default()
-                    .push(frame);
-            }
-            let multiple_acquisitions = acquisitions.len() > 1;
-
-            for (acquisition_number, group) in acquisitions {
-                let key = if multiple_acquisitions {
-                    format!(
-                        "{series_instance_uid}{}_{}",
-                        crate::ACQUISITION_KEY_SEPARATOR,
-                        crate::acquisition_key(acquisition_number)
-                    )
-                } else {
-                    series_instance_uid.clone()
-                };
-
-                if let Some(volume) = assemble_volume(&group, sort_by_position) {
-                    let geometry = staged_geometry(&group, volume.spacing.2);
-                    self.volumes
-                        .insert(key.clone(), VolumeEntry { volume, min_max: None });
-                    self.geometries.insert(key, geometry);
-                }
-            }
+            let (volumes, geometries) = assemble_series(series_instance_uid, frames);
+            self.volumes.extend(volumes);
+            self.geometries.extend(geometries);
         }
 
         total
@@ -225,8 +196,17 @@ impl ImageRepository {
 
     /// First stored series key (BTreeMap order), `None` when no volume
     /// could be assembled.
+    ///
+    /// Multi-acquisition series store their groups under
+    /// `"{uid}_acq_{n}"` keys; the first one is usually a single-slice
+    /// scout rather than the diagnostic stack, so the preferred key is the
+    /// volume with the most slices.
     pub fn first_series_key(&self) -> Option<String> {
-        self.volumes.keys().next().cloned()
+        self.volumes
+            .iter()
+            .max_by_key(|(_, entry)| entry.volume.dim().0)
+            .map(|(key, _)| key.clone())
+            .or_else(|| self.volumes.keys().next().cloned())
     }
 
     fn volume(&self, series_key: &str) -> Option<&Volume> {
@@ -260,7 +240,7 @@ impl ImageRepository {
     }
 
     pub fn get_series_info(&mut self, series_key: &str) -> Option<SeriesInfo> {
-        let (slice_count, rows, cols, row_spacing, col_spacing, slice_thickness, signed) = {
+        let (slice_count, rows, cols, row_spacing, col_spacing, mut slice_thickness, signed) = {
             let volume = self.volume(series_key)?;
             let (slice_count, rows, cols) = volume.dim();
             let (row_spacing, col_spacing, slice_thickness) = volume.spacing;
@@ -274,6 +254,15 @@ impl ImageRepository {
                 volume.signed,
             )
         };
+        if slice_count == 1 {
+            // A single-slice volume has no measurable depth, and its
+            // declared `SliceThickness` is often meaningless (localizers
+            // declaring hundreds of mm). Advertise the in-plane extent
+            // instead, so the orthogonal MPR views show the slice at a
+            // visible width rather than a ~1px strip.
+            slice_thickness =
+                (rows as f32 * row_spacing).max(cols as f32 * col_spacing);
+        }
         let (min_value, max_value) = self.min_max(series_key)?;
         let default_window = self
             .volume(series_key)
@@ -331,6 +320,74 @@ impl ImageRepository {
     }
 }
 
+/// Assembles one series' staged frames into volumes (one per acquisition
+/// group, or one for the whole series when all frames share an
+/// acquisition number), applying the same rules as the single-threaded
+/// path: drop frames whose pixel buffer does not match their declared
+/// dimensions, sort by `ImagePositionPatient` (descending z) when any
+/// frame declares it, by `InstanceNumber` otherwise, and skip groups with
+/// inconsistent dimensions or missing spacing.
+fn assemble_series(
+    series_instance_uid: &str,
+    frames: &[StagedFrame],
+) -> (
+    BTreeMap<String, VolumeEntry>,
+    BTreeMap<String, SeriesGeometry>,
+) {
+    let mut volumes = BTreeMap::new();
+    let mut geometries = BTreeMap::new();
+
+    // Frames whose pixel buffer does not match their declared dimensions
+    // would corrupt the assembled volume.
+    let valid: Vec<&StagedFrame> = frames
+        .iter()
+        .filter(|frame| {
+            let expected = frame.rows as usize * frame.cols as usize;
+            frame.rows > 0 && frame.cols > 0 && frame.pixels.len() == expected
+        })
+        .collect();
+    if valid.is_empty() {
+        warn!("skipping series {series_instance_uid}: no decodable frames");
+        return (volumes, geometries);
+    }
+
+    let sort_by_position = valid
+        .iter()
+        .any(|frame| frame.image_position_patient.is_some());
+
+    let mut acquisitions: BTreeMap<Option<u16>, Vec<&StagedFrame>> = BTreeMap::new();
+    for frame in valid {
+        acquisitions
+            .entry(frame.acquisition_number)
+            .or_default()
+            .push(frame);
+    }
+    let multiple_acquisitions = acquisitions.len() > 1;
+
+    for (acquisition_number, group) in acquisitions {
+        let key = if multiple_acquisitions {
+            // Must match the TS tree (`${seriesKey}_acq_${acq}`) and
+            // `read_files` exactly, or series selection from the UI hits
+            // an unknown key.
+            format!(
+                "{series_instance_uid}{}{}",
+                crate::ACQUISITION_KEY_SEPARATOR,
+                crate::acquisition_key(acquisition_number)
+            )
+        } else {
+            series_instance_uid.to_string()
+        };
+
+        if let Some(volume) = assemble_volume(&group, sort_by_position) {
+            let geometry = staged_geometry(&group, volume.spacing.2);
+            volumes.insert(key.clone(), VolumeEntry { volume, min_max: None });
+            geometries.insert(key, geometry);
+        }
+    }
+
+    (volumes, geometries)
+}
+
 /// Sorts the group's frames and assembles them into one volume, or `None`
 /// (with a warning) when the group cannot form a consistent volume.
 ///
@@ -338,9 +395,10 @@ impl ImageRepository {
 /// chosen sort tag are dropped, the volume is stored descending along z for
 /// `ImagePositionPatient`, dimensions must match, and spacing is taken from
 /// the first frame declaring `PixelSpacing` and `SliceThickness`.
-fn assemble_volume(group: &[StagedFrame], sort_by_position: bool) -> Option<Volume> {
+fn assemble_volume(group: &[&StagedFrame], sort_by_position: bool) -> Option<Volume> {
     let mut ordered: Vec<(f32, &StagedFrame)> = group
         .iter()
+        .copied()
         .filter_map(|frame| {
             let order = if sort_by_position {
                 frame.image_position_patient.map(|position| position[2])
@@ -396,7 +454,7 @@ fn assemble_volume(group: &[StagedFrame], sort_by_position: bool) -> Option<Volu
 /// Geometry of one acquisition group, mirroring the single-threaded path:
 /// orientation cosines from the first frame declaring them, origin at the
 /// feet-most slice, spacing measured from consecutive positions.
-fn staged_geometry(group: &[StagedFrame], fallback_spacing: f32) -> SeriesGeometry {
+fn staged_geometry(group: &[&StagedFrame], fallback_spacing: f32) -> SeriesGeometry {
     let orientation = group
         .iter()
         .find_map(|frame| frame.image_orientation_patient)

@@ -14,6 +14,72 @@ mod dicom_hierarchy;
 mod image_repository;
 mod processing;
 
+#[cfg(test)]
+mod repro_tests {
+    use crate::image_repository::{ImageRepository, StagedFrame};
+    use crate::processing::decode_dicom_object;
+
+    /// Reproduces the worker-pool pipeline natively: parse + decode every
+    /// file of a directory, stage the frames one by one, then finish and
+    /// dump the resulting volumes.
+    ///
+    /// Run with: DICOM_REPRO_DIR=/path/to/series cargo test --lib repro -- --nocapture
+    #[test]
+    fn repro_series_assembly() {
+        let dir = match std::env::var("DICOM_REPRO_DIR") {
+            Ok(dir) => dir,
+            Err(_) => {
+                eprintln!("skipping: DICOM_REPRO_DIR is not set");
+                return;
+            }
+        };
+        let mut paths: Vec<std::path::PathBuf> = std::fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(|entry| entry.ok().map(|entry| entry.path()))
+            .filter(|path| {
+                path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("dcm"))
+            })
+            .collect();
+        paths.sort();
+        assert!(!paths.is_empty(), "no .dcm files in {dir}");
+
+        let mut repo = ImageRepository::new();
+        for path in &paths {
+            let bytes = std::fs::read(path).unwrap();
+            let cursor = std::io::Cursor::new(&bytes[..]);
+            let dicom_object = dicom_object::from_reader(cursor).unwrap();
+            let (meta, pixels) = decode_dicom_object(&dicom_object)
+                .unwrap()
+                .parts();
+            repo.add_frame(
+                &meta.series_instance_uid,
+                StagedFrame::from_meta(&meta, pixels),
+            );
+        }
+
+        let total = repo.finish_staging();
+        println!("finish: staged={total}");
+        for (key, slice_count) in repo.debug_volumes() {
+            let info = repo.get_series_info(&key).unwrap();
+            println!(
+                "volume {key}: slices={slice_count} rows={} cols={} \
+                 row_spacing={:.3} col_spacing={:.3} thickness={:.3} \
+                 origin={:?} slice_spacing={:.3} min={} max={} signed={}",
+                info.rows,
+                info.cols,
+                info.row_spacing,
+                info.col_spacing,
+                info.slice_thickness,
+                info.origin,
+                info.slice_spacing,
+                info.min_value,
+                info.max_value,
+                info.signed
+            );
+        }
+    }
+}
+
 const ACQUISITION_KEY_SEPARATOR: &str = "_acq_";
 const UNKNOWN_ACQUISITION_KEY: &str = "Unknown";
 
@@ -388,16 +454,31 @@ impl DicomViewer {
     pub fn finish_read(&mut self) -> Result<(), JsError> {
         let total = self.image_repository.finish_staging();
 
-        let Some(first_series_instance_uid) = self.image_repository.first_series_key()
-        else {
-            return Err(JsError::new(
-                "no DICOM series could be assembled into a volume \
-                 (no decodable pixel data, or inconsistent dimensions)",
-            ));
-        };
-
-        self.metadata.current_series_instance_uid = Some(first_series_instance_uid.clone());
-        self.metadata.series_total = self.image_repository.slice_count(&first_series_instance_uid);
+        // Keep the user's selection (they may have browsed the tree while
+        // the progressive load was running); only fall back to the
+        // preferred series when none is selected or the selected volume
+        // did not survive the final assembly.
+        let keep_current = self
+            .metadata
+            .current_series_instance_uid
+            .as_deref()
+            .is_some_and(|current| self.image_repository.slice_count(current) > 0);
+        if !keep_current {
+            let Some(first_series_instance_uid) =
+                self.image_repository.first_series_key()
+            else {
+                return Err(JsError::new(
+                    "no DICOM series could be assembled into a volume \
+                     (no decodable pixel data, or inconsistent dimensions)",
+                ));
+            };
+            self.metadata.current_series_instance_uid =
+                Some(first_series_instance_uid.clone());
+            self.metadata.series_total =
+                self.image_repository.slice_count(&first_series_instance_uid);
+        } else if let Some(current) = self.metadata.current_series_instance_uid.clone() {
+            self.metadata.series_total = self.image_repository.slice_count(&current);
+        }
         self.metadata.total = total;
         Ok(())
     }
