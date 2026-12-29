@@ -56,7 +56,7 @@ export class DicomTreeComponent {
       return [];
     }
     const dicomNodes = Array.from(
-      dicomHierarchy?.patients.entries(),
+      dicomHierarchy.patients.entries(),
       ([key, value]: [string, Patient]): DicomNode => {
         return {
           label: `${key}`,
@@ -70,12 +70,12 @@ export class DicomTreeComponent {
                 key: studyKey,
                 type: 'Study',
                 children: Array.from(
-                  studyValue?.series.entries(),
+                  studyValue.series.entries(),
                   ([seriesKey, seriesValue]: [string, Serie]): DicomNode => {
                     // Group instances by acquisition number
                     const acquisitionGroups = new Map<string, Instance[]>();
 
-                    seriesValue.instances.forEach((instance) => {
+                    seriesValue.instances.forEach(instance => {
                       const acqNum =
                         instance.acquisition_number !== undefined
                           ? String(instance.acquisition_number)

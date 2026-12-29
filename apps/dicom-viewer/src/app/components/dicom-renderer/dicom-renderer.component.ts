@@ -18,7 +18,7 @@ import { MatIconModule } from '@angular/material/icon';
 import { MatTooltipModule } from '@angular/material/tooltip';
 import * as cornerstone from '@cornerstonejs/core';
 import * as cornerstoneTools from '@cornerstonejs/tools';
-import type { DicomViewer } from '../../../../../../dist/dicom-viewer-rs/dicom_viewer_rs';
+import type { DicomViewer } from '../../../../../../libs/dicom-viewer-rs/public-api';
 import { ViewerMetadata } from '../../models/viewer-metadata.model';
 import {
   defaultVoiRange,
@@ -136,10 +136,8 @@ export class DicomRendererComponent implements OnDestroy {
     // The host element's size changes with fullscreen toggles (including
     // the animated sidenav collapse) and window resizes. Cornerstone does
     // not observe its elements itself, so drive `onResize` from here.
-    if (!this.resizeObserver) {
-      this.resizeObserver = new ResizeObserver(() => this.scheduleResize());
-      this.resizeObserver.observe(this.hostElement.nativeElement);
-    }
+    this.resizeObserver = new ResizeObserver(() => this.scheduleResize());
+    this.resizeObserver.observe(this.hostElement.nativeElement);
   }
 
   /** Coalesces the resize burst of an animated layout change into one. */

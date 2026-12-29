@@ -7,7 +7,6 @@ use wasm_bindgen::prelude::*;
 
 const UNKNOWN_PATIENT_ID: &str = "UNKNOWN";
 const UNKNOWN_STUDY_INSTANCE_UID: &str = "UNKNOWN";
-const UNKNOWN_SERIES_INSTANCE_UID: &str = "UNKNOWN";
 const UNKNOWN_SOP_INSTANCE_UID: &str = "UNKNOWN";
 
 /// Offset applied to signed samples (CT Hounsfield units) so they fit the
@@ -52,71 +51,6 @@ pub struct ProcessedFileMeta {
     pub table_position: Option<f32>,
 }
 
-impl ProcessedFileMeta {
-    /// Hierarchy fields only, read from a parsed object on the main thread
-    /// (the single-threaded `read_files` path). Pixel/geometry fields stay
-    /// at their defaults - they are irrelevant for hierarchy building, the
-    /// volume there is assembled straight from the objects.
-    pub fn hierarchy_only(dicom_object: &FileDicomObject<InMemDicomObject>) -> Self {
-        ProcessedFileMeta {
-            rows: 0,
-            cols: 0,
-            series_instance_uid: string_element_or(
-                dicom_object,
-                tags::SERIES_INSTANCE_UID,
-                UNKNOWN_SERIES_INSTANCE_UID,
-            ),
-            acquisition_number: dicom_object
-                .element(tags::ACQUISITION_NUMBER)
-                .ok()
-                .and_then(|element| element.to_int().ok()),
-            image_position_patient: None,
-            image_orientation_patient: None,
-            pixel_spacing: None,
-            slice_thickness: None,
-            signed: false,
-            default_window: None,
-            instance_number: dicom_object
-                .element(tags::INSTANCE_NUMBER)
-                .ok()
-                .and_then(|element| element.to_int::<i32>().ok()),
-            patient_id: string_element_or(dicom_object, tags::PATIENT_ID, UNKNOWN_PATIENT_ID),
-            study_instance_uid: string_element_or(
-                dicom_object,
-                tags::STUDY_INSTANCE_UID,
-                UNKNOWN_STUDY_INSTANCE_UID,
-            ),
-            study_description: optional_string_element(dicom_object, tags::STUDY_DESCRIPTION),
-            series_number: dicom_object
-                .element(tags::SERIES_NUMBER)
-                .ok()
-                .and_then(|element| element.to_int::<u16>().ok()),
-            series_description: optional_string_element(dicom_object, tags::SERIES_DESCRIPTION),
-            series_date: dicom_object
-                .element(tags::SERIES_DATE)
-                .ok()
-                .and_then(|element| element.to_date().ok())
-                .map(|date| date.to_string()),
-            series_time: dicom_object
-                .element(tags::SERIES_TIME)
-                .ok()
-                .and_then(|element| element.to_time().ok())
-                .map(|time| time.to_string()),
-            modality: optional_string_element(dicom_object, tags::MODALITY),
-            body_part_examined: optional_string_element(dicom_object, tags::BODY_PART_EXAMINED),
-            sop_instance_uid: string_element_or(
-                dicom_object,
-                tags::SOP_INSTANCE_UID,
-                UNKNOWN_SOP_INSTANCE_UID,
-            ),
-            table_position: dicom_object
-                .element(tags::TABLE_POSITION)
-                .ok()
-                .and_then(|element| element.to_float32().ok()),
-        }
-    }
-}
-
 /// A parsed DICOM file, ready to be decoded. Holding the parsed object
 /// allows splitting the work into a parse and a decode step so that both
 /// can be timed separately - and so that a worker can parse one file and
@@ -153,6 +87,7 @@ pub struct ProcessedFile {
 }
 
 impl ProcessedFile {
+    #[cfg(test)]
     pub(crate) fn parts(self) -> (ProcessedFileMeta, Vec<u16>) {
         (self.meta, self.pixels)
     }

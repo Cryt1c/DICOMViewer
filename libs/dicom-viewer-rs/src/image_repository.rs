@@ -147,20 +147,6 @@ impl ImageRepository {
             .collect()
     }
 
-    /// Replaces the stored volumes (used by the single-threaded
-    /// `read_files` path, which assembles everything in one go).
-    pub fn add_volumes(
-        &mut self,
-        volumes: BTreeMap<String, Volume>,
-        geometries: BTreeMap<String, SeriesGeometry>,
-    ) {
-        self.volumes = volumes
-            .into_iter()
-            .map(|(key, volume)| (key, VolumeEntry { volume, min_max: None }))
-            .collect();
-        self.geometries = geometries;
-    }
-
     /// Stages one worker-decoded frame for later assembly.
     pub fn add_frame(&mut self, series_instance_uid: &str, frame: StagedFrame) {
         self.staged
@@ -366,9 +352,8 @@ fn assemble_series(
 
     for (acquisition_number, group) in acquisitions {
         let key = if multiple_acquisitions {
-            // Must match the TS tree (`${seriesKey}_acq_${acq}`) and
-            // `read_files` exactly, or series selection from the UI hits
-            // an unknown key.
+            // Must match the TS tree (`${seriesKey}_acq_${acq}`) exactly,
+            // or series selection from the UI hits an unknown key.
             format!(
                 "{series_instance_uid}{}{}",
                 crate::ACQUISITION_KEY_SEPARATOR,

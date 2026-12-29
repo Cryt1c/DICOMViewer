@@ -1,11 +1,6 @@
-use std::collections::BTreeMap;
-
-use dicom_dictionary_std::tags;
 use dicom_hierarchy::DicomHierarchy;
-use dicom_object::{FileDicomObject, InMemDicomObject};
-use dicom_volume::{enums::SortBy, volume::Volume, volume_loader::VolumeLoader};
-use image_repository::{ImageRepository, SeriesGeometry, SeriesInfo};
-use js_sys::{Object, Reflect, Uint8Array, Uint16Array};
+use image_repository::{ImageRepository, SeriesInfo};
+use js_sys::{Object, Reflect, Uint16Array};
 use processing::ProcessedFileMeta;
 use serde::Serialize;
 use wasm_bindgen::prelude::*;
@@ -89,83 +84,6 @@ pub(crate) fn acquisition_key(acquisition_number: Option<u16>) -> String {
         .unwrap_or_else(|| UNKNOWN_ACQUISITION_KEY.to_string())
 }
 
-/// Frame geometry of one volume group, extracted from its DICOM objects.
-///
-/// The Cornerstone3D metadata provider needs the real orientation cosines
-/// and the position of the first slice; hardcoding axial identity would
-/// mislabel every non-axial acquisition (e.g. a sagittal localizer).
-/// `slice_spacing` is measured from consecutive `ImagePositionPatient`
-/// values, because `SliceThickness` is the thickness of one slice, not
-/// the distance to the next one.
-fn series_geometry(
-    objects: &[FileDicomObject<InMemDicomObject>],
-    fallback_spacing: f32,
-) -> SeriesGeometry {
-    // Row/column direction cosines from the first object declaring them,
-    // identity (standard axial) otherwise.
-    let orientation: [f32; 6] = objects
-        .iter()
-        .find_map(|object| {
-            let values = object
-                .element(tags::IMAGE_ORIENTATION_PATIENT)
-                .ok()?
-                .to_multi_float32()
-                .ok()?;
-            (values.len() == 6).then(|| {
-                [
-                    values[0],
-                    values[1],
-                    values[2],
-                    values[3],
-                    values[4],
-                    values[5],
-                ]
-            })
-        })
-        .unwrap_or([1.0, 0.0, 0.0, 0.0, 1.0, 0.0]);
-
-    // Slice positions ascending along z: the volume stores them
-    // descending, and `get_slice` inverts the index, so the slice served
-    // at index 0 is the feet-most one (smallest z).
-    let mut positions: Vec<[f32; 3]> = objects
-        .iter()
-        .filter_map(|object| {
-            let values = object
-                .element(tags::IMAGE_POSITION_PATIENT)
-                .ok()?
-                .to_multi_float32()
-                .ok()?;
-            (values.len() == 3).then(|| [values[0], values[1], values[2]])
-        })
-        .collect();
-    positions.sort_by(|a, b| a[2].total_cmp(&b[2]));
-
-    let origin = positions.first().copied().unwrap_or([0.0, 0.0, 0.0]);
-    let slice_spacing = measured_spacing(&positions).unwrap_or(fallback_spacing);
-
-    SeriesGeometry {
-        orientation,
-        origin,
-        slice_spacing,
-    }
-}
-
-/// Mean distance between consecutive slice positions. `None` when there
-/// are fewer than two distinct positions (e.g. a single-slice series or a
-/// non-axial acquisition whose z does not vary).
-fn measured_spacing(positions: &[[f32; 3]]) -> Option<f32> {
-    let mut sum = 0.0;
-    let mut count = 0;
-    for pair in positions.windows(2) {
-        let delta = (pair[1][2] - pair[0][2]).abs();
-        if delta > f32::EPSILON {
-            sum += delta;
-            count += 1;
-        }
-    }
-    (count > 0).then(|| sum / count as f32)
-}
-
 /// WASM-side DICOM parser and volume store.
 ///
 /// Rendering used to live here as well (CPU interpolation and a WebGPU 3D
@@ -175,10 +93,8 @@ fn measured_spacing(positions: &[[f32; 3]]) -> Option<f32> {
 /// `u16` slice data plus geometry to JS. All exports are synchronous, so
 /// JS never has to serialize calls to avoid overlapping WASM borrows.
 ///
-/// Files reach the store through two paths that produce identical
-/// volumes: `read_files` parses and assembles everything in one call
-/// (single-threaded baseline), while the worker pool hands over
-/// per-file results from `parse_file`/`decode` via
+/// Files reach the store through the worker pool, which parses and
+/// decodes per file in dedicated workers and hands the results over via
 /// `begin_read`/`add_processed_file`/`finish_read`.
 #[wasm_bindgen]
 struct DicomViewer {
@@ -297,134 +213,6 @@ impl DicomViewer {
         }
     }
 
-    /// Parses all files, groups them per series (and acquisition number),
-    /// and assembles one sorted 3D volume per group.
-    ///
-    /// Single-threaded baseline for the worker pool: both paths stage the
-    /// same frames and apply the same assembly rules.
-    #[wasm_bindgen]
-    pub fn read_files(&mut self, files: Vec<Uint8Array>) -> Result<(), JsError> {
-        self.metadata = MetaData::new();
-        self.dicom_hierarchy = DicomHierarchy::new();
-        self.image_repository = ImageRepository::new();
-
-        let mut dicom_objects: BTreeMap<String, Vec<FileDicomObject<InMemDicomObject>>> =
-            BTreeMap::new();
-        let mut total = 0;
-        files
-            .iter()
-            .map(|uint8_array| {
-                let bytes: Vec<u8> = uint8_array.to_vec();
-                let cursor = std::io::Cursor::new(bytes);
-                let dicom_object =
-                    dicom_object::from_reader(cursor).map_err(|e| JsError::new(&e.to_string()))?;
-
-                self.dicom_hierarchy
-                    .add_processed(&ProcessedFileMeta::hierarchy_only(&dicom_object));
-                let series_instance_uid = dicom_object
-                    .element(tags::SERIES_INSTANCE_UID)
-                    .ok()
-                    .and_then(|element| element.to_str().ok())
-                    .map(|uid| uid.trim().to_string())
-                    .ok_or_else(|| {
-                        JsError::new("a file is missing its SeriesInstanceUID")
-                    })?;
-
-                dicom_objects
-                    .entry(series_instance_uid)
-                    .or_insert_with(Vec::new)
-                    .push(dicom_object);
-                total += 1;
-
-                Ok(())
-            })
-            .collect::<Result<(), JsError>>()?;
-        let mut volumes: BTreeMap<String, Volume> = BTreeMap::new();
-        let mut geometries: BTreeMap<String, SeriesGeometry> = BTreeMap::new();
-        for (series_instance_uid, objects) in dicom_objects {
-            // Prefer sorting by ImagePositionPatient, but a series without
-            // it (e.g. some ultrasounds or localizers) cannot be sorted
-            // that way at all - its slices would be filtered out - so fall
-            // back to InstanceNumber.
-            let sort_by = if objects
-                .iter()
-                .any(|object| object.element(tags::IMAGE_POSITION_PATIENT).is_ok())
-            {
-                SortBy::ImagePositionPatient
-            } else {
-                SortBy::InstanceNumber
-            };
-
-            let mut acquisitions: BTreeMap<Option<u16>, Vec<_>> = BTreeMap::new();
-            for object in objects {
-                let acquisition_number = object
-                    .element(tags::ACQUISITION_NUMBER)
-                    .ok()
-                    .and_then(|element| element.to_int::<u16>().ok());
-                acquisitions
-                    .entry(acquisition_number)
-                    .or_default()
-                    .push(object);
-            }
-
-            if acquisitions.len() > 1 {
-                for (acquisition_number, objects) in acquisitions {
-                    match VolumeLoader::load_from_dicom_objects(&objects, sort_by) {
-                        Ok(volume) => {
-                            let key = format!(
-                                "{}{}{}",
-                                series_instance_uid,
-                                ACQUISITION_KEY_SEPARATOR,
-                                acquisition_key(acquisition_number)
-                            );
-                            let geometry =
-                                series_geometry(&objects, volume.spacing.2);
-                            volumes.insert(key.clone(), volume);
-                            geometries.insert(key, geometry);
-                        }
-                        Err(error) => {
-                            tracing::warn!(
-                                "skipping acquisition {} of series {}: {}",
-                                acquisition_key(acquisition_number),
-                                series_instance_uid,
-                                error
-                            );
-                        }
-                    }
-                }
-            } else if let Some(objects) = acquisitions.into_values().next() {
-                match VolumeLoader::load_from_dicom_objects(&objects, sort_by) {
-                    Ok(volume) => {
-                        let geometry = series_geometry(&objects, volume.spacing.2);
-                        volumes.insert(series_instance_uid.clone(), volume);
-                        geometries.insert(series_instance_uid, geometry);
-                    }
-                    Err(error) => {
-                        tracing::warn!(
-                            "skipping series {}: {}",
-                            series_instance_uid,
-                            error
-                        );
-                    }
-                }
-            }
-        }
-
-        let Some((first_series_instance_uid, _)) = volumes.first_key_value() else {
-            return Err(JsError::new(
-                "no DICOM series could be assembled into a volume \
-                 (no decodable pixel data, or inconsistent dimensions)",
-            ));
-        };
-        let first_series_instance_uid = first_series_instance_uid.clone();
-        self.image_repository.add_volumes(volumes, geometries);
-
-        self.metadata.current_series_instance_uid = Some(first_series_instance_uid.clone());
-        self.metadata.series_total = self.image_repository.slice_count(&first_series_instance_uid);
-        self.metadata.total = total;
-        Ok(())
-    }
-
     /// Starts a worker-pool load: resets hierarchy, repository and
     /// metadata so `add_processed_file` can stream results in.
     #[wasm_bindgen]
@@ -449,7 +237,7 @@ impl DicomViewer {
     }
 
     /// Assembles all staged frames into volumes and refreshes the
-    /// metadata snapshot, mirroring what `read_files` does in one call.
+    /// metadata snapshot.
     #[wasm_bindgen]
     pub fn finish_read(&mut self) -> Result<(), JsError> {
         let total = self.image_repository.finish_staging();

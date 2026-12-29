@@ -31,8 +31,8 @@ npx nx run dicom-viewer:format   # format: prettier --write apps/dicom-viewer/sr
 - `DecodePoolService` (`apps/dicom-viewer/src/app/services/decode-pool.service.ts`) manages a **pull-based pool of decode workers** — each worker (`apps/dicom-viewer/src/app/workers/decode.worker.ts`) reads, parses and decodes one file at a time and asks for the next when done, so uneven file costs self-balance.
 - The WASM module is compiled **once on the main thread** (`WebAssembly.compileStreaming`) and the compiled artifact is handed to every worker via `postMessage`, so it is never re-compiled.
 - Files entering the pipeline are pre-filtered by the `DICM` magic at offset 128 (`filterDicomFiles`), so non-DICOM files in folder drops don't pollute the failure count.
-- Results flow back as `{ meta, pixels }` per file — the raw un-windowed `u16` frame plus geometry/hierarchy tags — and are assembled on the main thread via `dicomViewer.begin_read()` / `add_processed_file()` / `finish_read()`. `finish_read` applies the same sort/group/validate rules as the single-shot `read_files`, so both paths produce identical volumes. A first progressive-loading implementation (`progress_read` + renderer reload-on-growth) was reverted: reloading a live volume turned out to be the hard part (stale image-cache frames, volumeId reuse, frozen loads); if progressive loading is revisited, feed frames into an already-created Cornerstone streaming volume instead.
-- The worker pool is the only loading path; the single-threaded baseline (`processSequential`) and its toggle in the image picker have been removed. `read_files` remains a WASM-side single-shot entry point but is not called by the app.
+- Results flow back as `{ meta, pixels }` per file — the raw un-windowed `u16` frame plus geometry/hierarchy tags — and are assembled on the main thread via `dicomViewer.begin_read()` / `add_processed_file()` / `finish_read()`. A first progressive-loading implementation (`progress_read` + renderer reload-on-growth) was reverted: reloading a live volume turned out to be the hard part (stale image-cache frames, volumeId reuse, frozen loads); if progressive loading is revisited, feed frames into an already-created Cornerstone streaming volume instead.
+- The worker pool is the only loading path; the single-threaded baseline (`processSequential` and its toggle, plus the WASM-side single-shot `read_files`) has been removed.
 - Ranked further improvements live in `todos.md`.
 
 ## WASM <-> Angular boundary
@@ -42,7 +42,7 @@ npx nx run dicom-viewer:format   # format: prettier --write apps/dicom-viewer/sr
   import { DicomViewer, initDicomViewerRs, parse_file } from '../../../../libs/dicom-viewer-rs/public-api';
   ```
 - `DicomViewer` is a `#[wasm_bindgen]` Rust struct. All exported methods are synchronous (parse + slice serving), so no call serialization/queue is needed.
-- New series flow: `read_files` → `get_dicom_hierarchy`/`get_metadata` → tree selection → `set_current_series_instance_uid` → the Cornerstone integration calls `get_series_info` and `get_slice` through the custom `wasmdicom:` image loader (`apps/dicom-viewer/src/app/services/wasmdicom-image-loader.ts`).
+- New series flow: worker pool decode → `begin_read`/`add_processed_file`/`finish_read` → `get_dicom_hierarchy`/`get_metadata` → tree selection → `set_current_series_instance_uid` → the Cornerstone integration calls `get_series_info` and `get_slice` through the custom `wasmdicom:` image loader (`apps/dicom-viewer/src/app/services/wasmdicom-image-loader.ts`).
 - `get_slice` returns raw un-windowed `u16` pixels as a `Uint16Array` (feet-to-head order, index inverted against the volume's descending sort). Cornerstone applies VOI LUT/windowing itself.
 - MPR is a 3-viewport grid (axial/coronal/sagittal) sharing one GPU-resident volume in `DicomRendererComponent`, with crosshairs, trackball rotate (Shift+drag), window/level (right-drag), zoom (wheel) and scroll (Ctrl+drag).
 

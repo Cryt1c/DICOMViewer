@@ -1,6 +1,6 @@
 import { Injectable } from '@angular/core';
 import * as cornerstone from '@cornerstonejs/core';
-import type { DicomViewer } from '../../../../../dist/dicom-viewer-rs/dicom_viewer_rs';
+import type { DicomViewer } from '../../../../../libs/dicom-viewer-rs/public-api';
 
 /**
  * Cornerstone3D image loader and metadata provider backed by the WASM
@@ -101,7 +101,7 @@ const loadedSeries = new Map<string, WasmSeriesInfo>();
 let registrationCounter = 0;
 
 /** Builds the image id for one slice of a series. */
-export function wasmdicomImageId(
+function wasmdicomImageId(
   seriesKey: string,
   index: number,
   version = 0

@@ -11,7 +11,7 @@ import {
   WritableSignal,
 } from '@angular/core';
 import { CommonModule } from '@angular/common';
-import { DicomViewer } from '../../../../../../dist/dicom-viewer-rs/dicom_viewer_rs';
+import type { DicomViewer } from '../../../../../../libs/dicom-viewer-rs/public-api';
 import { DicomHierarchy } from '../../models/dicom-hierarchy.model';
 import { ViewerMetadata } from '../../models/viewer-metadata.model';
 import { MatProgressSpinnerModule } from '@angular/material/progress-spinner';
@@ -42,13 +42,11 @@ import {
   styleUrl: './image-picker.css',
 })
 export class ImagePickerComponent {
-  loading: WritableSignal<boolean | null> = signal(false);
+  loading: WritableSignal<boolean> = signal(false);
   /** Decode progress while loading, null before/after. */
   progress: WritableSignal<DecodeProgress | null> = signal(null);
   /** Per-file failures of the last load, shown in an expandable list. */
-  failedFiles: WritableSignal<{ name: string; message: string }[]> = signal(
-    []
-  );
+  failedFiles: WritableSignal<{ name: string; message: string }[]> = signal([]);
   loadingTitle = computed(() => {
     const p = this.progress();
     return p ? `Decoding ${p.done}/${p.total} files…` : 'Decoding DICOM files…';
@@ -57,7 +55,6 @@ export class ImagePickerComponent {
     const p = this.progress();
     return p && p.total > 0 ? (p.done / p.total) * 100 : 0;
   });
-  isDraggedOver: boolean = false;
   /** True = large first-run drop zone, false = compact toolbar row. */
   @Input({ transform: booleanAttribute }) centered = false;
   private pool = inject(DecodePoolService);
@@ -86,7 +83,6 @@ export class ImagePickerComponent {
         throw new Error('no DICOM files found');
       }
 
-      const start = performance.now();
       const outcome: ProcessFilesOutcome = await this.pool.process(
         dicom,
         progress => this.progress.set(progress)
@@ -105,11 +101,6 @@ export class ImagePickerComponent {
         dicomViewer.add_processed_file(file.meta, file.pixels);
       }
       dicomViewer.finish_read();
-      const totalMs = performance.now() - start;
-
-      console.log(
-        `dicom load: ${outcome.ok.length}/${dicom.length} files | file reading Σ${outcome.readMs.toFixed(0)}ms, parsing Σ${outcome.parseMs.toFixed(0)}ms, decoding Σ${outcome.decodeMs.toFixed(0)}ms, total ${totalMs.toFixed(0)}ms`
-      );
 
       const dicomHierarchy: DicomHierarchy = dicomViewer.get_dicom_hierarchy();
       this.dicomHierarchy.set(dicomHierarchy);

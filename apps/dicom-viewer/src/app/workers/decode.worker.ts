@@ -26,21 +26,13 @@ addEventListener(
     try {
       await ensureWasm(data.wasmModule);
 
-      const readStart = performance.now();
       const bytes = new Uint8Array(await data.file.arrayBuffer());
-      const readMs = performance.now() - readStart;
-
-      const parseStart = performance.now();
       const parsed = parse_file(bytes);
-      const parseMs = performance.now() - parseStart;
-
-      const decodeStart = performance.now();
       const processed = parsed.decode();
       const meta = processed.meta() as ProcessedFileMeta;
       const pixels = processed.pixels() as Uint16Array;
       processed.free();
       parsed.free();
-      const decodeMs = performance.now() - decodeStart;
 
       const pixelsBuffer = pixels.slice().buffer;
       const response: DecodeWorkerResponse = {
@@ -48,9 +40,6 @@ addEventListener(
         id: data.id,
         meta,
         pixels: pixelsBuffer,
-        readMs,
-        parseMs,
-        decodeMs,
       };
       postMessage(response, [pixelsBuffer]);
     } catch (error: unknown) {

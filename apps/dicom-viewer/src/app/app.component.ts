@@ -6,7 +6,6 @@ import {
   ViewChild,
   WritableSignal,
 } from '@angular/core';
-import { RouterOutlet } from '@angular/router';
 import { DicomViewer } from '../../../../libs/dicom-viewer-rs/public-api';
 import { DecodePoolService } from './services/decode-pool.service';
 import { MatSnackBar } from '@angular/material/snack-bar';
@@ -22,7 +21,6 @@ import { collectDroppedFiles } from './components/drag-and-drop/drag-and-drop';
 @Component({
   selector: 'app-root',
   imports: [
-    RouterOutlet,
     DicomTreeComponent,
     DicomRendererComponent,
     MatSidenavModule,
@@ -33,7 +31,6 @@ import { collectDroppedFiles } from './components/drag-and-drop/drag-and-drop';
   styleUrl: './app.component.scss',
 })
 export class AppComponent {
-  title = 'DICOMViewer';
   dicomViewer: WritableSignal<DicomViewer | null> = signal(null);
   metaData: WritableSignal<ViewerMetadata | null> = signal(null);
   dicomHierarchy: WritableSignal<DicomHierarchy | null> = signal(null);

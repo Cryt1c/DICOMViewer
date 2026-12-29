@@ -3,9 +3,7 @@ import {
   DecodeWorkerResponse,
   ProcessedFileMeta,
 } from '../models/processed-file.model';
-import {
-  initDicomViewerRs,
-} from '../../../../../libs/dicom-viewer-rs/public-api';
+import { initDicomViewerRs } from '../../../../../libs/dicom-viewer-rs/public-api';
 
 export interface ProcessedFileResult {
   id: number;
@@ -17,9 +15,6 @@ export interface ProcessedFileResult {
 export interface ProcessFilesOutcome {
   ok: ProcessedFileResult[];
   failed: { id: number; name: string; message: string }[];
-  readMs: number;
-  parseMs: number;
-  decodeMs: number;
 }
 
 /** Load progress, reported after every finished file. */
@@ -122,9 +117,6 @@ export class DecodePoolService {
     const outcome: ProcessFilesOutcome = {
       ok: [],
       failed: [],
-      readMs: 0,
-      parseMs: 0,
-      decodeMs: 0,
     };
     if (files.length === 0) {
       return outcome;
@@ -180,9 +172,6 @@ export class DecodePoolService {
               meta: message.meta,
               pixels: new Uint16Array(message.pixels),
             });
-            outcome.readMs += message.readMs;
-            outcome.parseMs += message.parseMs;
-            outcome.decodeMs += message.decodeMs;
           } else {
             outcome.failed.push({
               id: message.id,

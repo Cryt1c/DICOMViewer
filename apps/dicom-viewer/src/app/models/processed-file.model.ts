@@ -35,9 +35,6 @@ export interface DecodeWorkerResult {
   meta: ProcessedFileMeta;
   /** Raw un-windowed u16 samples of the frame (row-major). */
   pixels: ArrayBuffer;
-  readMs: number;
-  parseMs: number;
-  decodeMs: number;
 }
 
 export interface DecodeWorkerError {
