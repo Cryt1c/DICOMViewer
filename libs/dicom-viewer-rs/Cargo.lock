@@ -560,8 +560,10 @@ name = "dicom-viewer-rs"
 version = "0.1.0"
 dependencies = [
  "console_error_panic_hook",
+ "dicom-core",
  "dicom-dictionary-std",
  "dicom-object",
+ "dicom-pixeldata",
  "dicom-volume",
  "js-sys",
  "ndarray",

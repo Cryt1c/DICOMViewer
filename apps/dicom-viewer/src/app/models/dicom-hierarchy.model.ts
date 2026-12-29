@@ -8,6 +8,7 @@ export interface Patient {
 
 export interface Study {
   series: Map<string, Serie>;
+  study_description?: string;
 }
 
 export interface Serie {

@@ -1,6 +1,9 @@
 @if (data() && data().length > 0) {
   <mat-tree #tree [dataSource]="data()" [childrenAccessor]="childrenAccessor">
-    <mat-tree-node *matTreeNodeDef="let node" matTreeNodePadding>
+    <mat-tree-node
+      *matTreeNodeDef="let node"
+      matTreeNodePadding
+      [matTreeNodePaddingIndent]="14">
       {{ node.type }}:
       @if (selectedKey() === node.key) {
         <button mat-stroked-button (click)="handleNodeClick(node)">
@@ -15,6 +18,7 @@
     <mat-tree-node
       *matTreeNodeDef="let node; when: hasChild"
       matTreeNodePadding
+      [matTreeNodePaddingIndent]="14"
       matTreeNodeToggle
       [cdkTreeNodeTypeaheadLabel]="node.label">
       {{ node.type }}:<button

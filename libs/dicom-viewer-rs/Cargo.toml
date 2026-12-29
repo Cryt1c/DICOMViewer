@@ -14,6 +14,8 @@ lto = true
 console_error_panic_hook = "0.1.7"
 dicom-dictionary-std = "0.9"
 dicom-object = "0.9"
+dicom-core = "0.9"
+dicom-pixeldata = { version = "0.9", features = ["ndarray"] }
 dicom-volume = { path = "../../../dicom-volume" }
 ndarray = "0.16.1"
 rayon = "1.10"

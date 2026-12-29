@@ -63,7 +63,7 @@ export class DicomTreeComponent {
             value.studies.entries(),
             ([studyKey, studyValue]: [string, Study]): DicomNode => {
               return {
-                label: `${studyKey}`,
+                label: studyValue.study_description || studyKey,
                 key: studyKey,
                 type: 'Study',
                 children: Array.from(

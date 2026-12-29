@@ -18,17 +18,26 @@ npx nx run dicom-viewer:format   # format: prettier --write apps/dicom-viewer/sr
 ## Architecture
 
 - **Nx monorepo** with two projects:
-  - `dicom-viewer` — Angular app (standalone components, signals, no NgModules)
+  - `dicom-viewer` — Angular 22 app (standalone components, signals, no NgModules)
   - `dicom-viewer-rs` — Rust WASM library (wasm-bindgen, compiled via wasm-pack)
 - Angular build **depends on** WASM build (`"dependsOn": ["dicom-viewer-rs:build"]`). Build order is automatic via Nx.
 - **No backend** — all DICOM processing happens client-side in WASM. No data leaves the device.
 - **Rendering is Cornerstone3D** (`@cornerstonejs/core` + `@cornerstonejs/tools`). The WASM side only parses DICOM files, assembles one 3D `Volume` per series (sorted by `ImagePositionPatient`, grouped per acquisition), and serves raw `u16` slice data plus geometry to JS. All slice rendering, MPR slicing, window/level and interaction happen on the GPU via Cornerstone volume viewports.
 
+## Loading pipeline (worker pool)
+
+- `DecodePoolService` (`apps/dicom-viewer/src/app/services/decode-pool.service.ts`) manages a **pull-based pool of decode workers** — each worker (`apps/dicom-viewer/src/app/workers/decode.worker.ts`) reads, parses and decodes one file at a time and asks for the next when done, so uneven file costs self-balance.
+- The WASM module is compiled **once on the main thread** (`WebAssembly.compileStreaming`) and the compiled artifact is handed to every worker via `postMessage`, so it is never re-compiled.
+- Files entering the pipeline are pre-filtered by the `DICM` magic at offset 128 (`filterDicomFiles`), so non-DICOM files in folder drops don't pollute the failure count.
+- Results flow back as `{ meta, pixels }` per file — the raw un-windowed `u16` frame plus geometry/hierarchy tags — and are assembled on the main thread via `dicomViewer.begin_read()` / `add_processed_file()` / `finish_read()`. `finish_read` applies the same sort/group/validate rules as the single-shot `read_files`, so both paths produce identical volumes.
+- `read_files` (all bytes in one call) and `processSequential()` (same per-file WASM calls as the pool, on the main thread) are single-threaded baselines for A/B comparison (toggle in the image picker).
+- Ranked further improvements live in `todos.md`.
+
 ## WASM <-> Angular boundary
 
 - Public API re-exported at `libs/dicom-viewer-rs/public-api.ts`:
   ```ts
-  import { DicomViewer, initDicomViewerRs } from '../../../../libs/dicom-viewer-rs/public-api';
+  import { DicomViewer, initDicomViewerRs, parse_file } from '../../../../libs/dicom-viewer-rs/public-api';
   ```
 - `DicomViewer` is a `#[wasm_bindgen]` Rust struct. All exported methods are synchronous (parse + slice serving), so no call serialization/queue is needed.
 - New series flow: `read_files` → `get_dicom_hierarchy`/`get_metadata` → tree selection → `set_current_series_instance_uid` → the Cornerstone integration calls `get_series_info` and `get_slice` through the custom `wasmdicom:` image loader (`apps/dicom-viewer/src/app/services/wasmdicom-image-loader.ts`).
@@ -49,7 +58,9 @@ npx nx run dicom-viewer:format   # format: prettier --write apps/dicom-viewer/sr
 ## Deployment
 
 - CI (GitHub Actions) on push to `main`: builds + deploys to GitHub Pages via `angular-cli-ghpages`.
-- The `build-deploy` target runs: `nx run dicom-viewer:build && nx run dicom-viewer:deploy -- --base-href=https://cryt1c.github.io/DICOMViewer/`
+- The `build-deploy` target runs: `nx run dicom-viewer:build && nx run dicom-viewer:deploy -- --base-href=https://cryt1c.github.io/DICOMViewer/ --add=true`. The `--add=true` is required so the main deploy does not delete the PR preview directories on the `gh-pages` branch.
+- PR previews: `.github/workflows/pr-preview.yml` builds and deploys every PR from a branch in this repo to `https://cryt1c.github.io/DICOMViewer/<PR-number>/` (fork PRs only build, no deploy). The preview directory is removed automatically when the PR closes.
+- All deploys commit to the `gh-pages` branch (root = main site, numeric directories = PR previews) and are serialized via the shared `pages-deploy` concurrency group.
 
 ## Testing
 
@@ -58,4 +69,4 @@ npx nx run dicom-viewer:format   # format: prettier --write apps/dicom-viewer/sr
 
 ## Roadmap (unimplemented)
 
-Segmentation (MedSAM), progressive image loading, adding more files to hierarchy, 3D/MPR improvements.
+Segmentation (MedSAM), progressive image loading, adding more files to hierarchy, 3D/MPR improvements — tracked and ranked in `todos.md`.

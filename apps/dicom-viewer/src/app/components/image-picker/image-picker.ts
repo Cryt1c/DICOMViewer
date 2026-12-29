@@ -4,6 +4,7 @@ import {
   Input,
   Output,
   Signal,
+  inject,
   signal,
   WritableSignal,
 } from '@angular/core';
@@ -15,6 +16,12 @@ import { MatProgressSpinnerModule } from '@angular/material/progress-spinner';
 import { DragAndDropComponent } from '../drag-and-drop/drag-and-drop';
 import { MatButtonModule } from '@angular/material/button';
 import { MatMenuModule } from '@angular/material/menu';
+import { MatCheckboxModule } from '@angular/material/checkbox';
+import {
+  DecodePoolService,
+  filterDicomFiles,
+  ProcessFilesOutcome,
+} from '../../services/decode-pool.service';
 
 @Component({
   selector: 'image-picker',
@@ -23,6 +30,7 @@ import { MatMenuModule } from '@angular/material/menu';
     MatProgressSpinnerModule,
     MatButtonModule,
     MatMenuModule,
+    MatCheckboxModule,
     DragAndDropComponent,
   ],
   templateUrl: './image-picker.html',
@@ -31,6 +39,8 @@ import { MatMenuModule } from '@angular/material/menu';
 export class ImagePickerComponent {
   loading: WritableSignal<boolean | null> = signal(false);
   isDraggedOver: boolean = false;
+  singleThreaded: WritableSignal<boolean> = signal(false);
+  private pool = inject(DecodePoolService);
   @Input({ required: true }) dicomViewer!: Signal<DicomViewer | null>;
   @Input({ required: true })
   dicomHierarchy!: WritableSignal<DicomHierarchy | null>;
@@ -45,32 +55,51 @@ export class ImagePickerComponent {
     if (!dicomViewer) {
       return;
     }
-    const filesPromise = Array.from(files).map((file: Blob) => {
-      const fileReader = new FileReader();
-      return new Promise<Uint8Array>((resolve, reject) => {
-        fileReader.onload = () => {
-          if (fileReader.result instanceof ArrayBuffer) {
-            resolve(new Uint8Array(fileReader.result));
-          } else {
-            reject(new Error('Failed to read file as Arraybuffer'));
-          }
-        };
-        fileReader.onerror = () => {
-          reject(fileReader.error);
-        };
-        fileReader.readAsArrayBuffer(file);
-      });
-    });
-    const loadedFiles = await Promise.all(filesPromise);
-
+    this.loading.set(true);
     try {
-      dicomViewer.read_files(loadedFiles);
-      const metadata: ViewerMetadata = dicomViewer.get_metadata();
+      const { dicom, skipped } = await filterDicomFiles(files);
+      if (dicom.length === 0) {
+        throw new Error('no DICOM files found');
+      }
+
+      const start = performance.now();
+      const outcome: ProcessFilesOutcome = this.singleThreaded()
+        ? await this.pool.processSequential(dicom)
+        : await this.pool.process(dicom);
+      if (outcome.ok.length === 0) {
+        throw new Error(
+          outcome.failed[0]?.message ?? 'could not process any file'
+        );
+      }
+
+      // Worker-decoded frames stream into the WASM store, which assembles
+      // them into one sorted 3D volume per series (or acquisition group) -
+      // exactly what the single-threaded `read_files` path builds.
+      dicomViewer.begin_read();
+      for (const file of outcome.ok) {
+        dicomViewer.add_processed_file(file.meta, file.pixels);
+      }
+      dicomViewer.finish_read();
+      const totalMs = performance.now() - start;
+
+      console.log(
+        `dicom load: ${outcome.ok.length}/${dicom.length} files | file reading Σ${outcome.readMs.toFixed(0)}ms, parsing Σ${outcome.parseMs.toFixed(0)}ms, decoding Σ${outcome.decodeMs.toFixed(0)}ms, total ${totalMs.toFixed(0)}ms`
+      );
+
       const dicomHierarchy: DicomHierarchy = dicomViewer.get_dicom_hierarchy();
       this.dicomHierarchy.set(dicomHierarchy);
+      const metadata: ViewerMetadata = dicomViewer.get_metadata();
       this.metadataChange.emit(metadata);
+      const failedSuffix =
+        outcome.failed.length > 0 ? `, ${outcome.failed.length} failed` : '';
+      const skippedSuffix = skipped > 0 ? `, ${skipped} non-DICOM skipped` : '';
       this.openSnackBar.emit({
-        message: '✅ ' + metadata.total + ' files successfully loaded',
+        message:
+          '✅ ' +
+          metadata.total +
+          ' files successfully loaded' +
+          failedSuffix +
+          skippedSuffix,
         action: 'Close',
       });
     } catch (error: any) {
@@ -87,9 +116,8 @@ export class ImagePickerComponent {
   }
 
   async handleInputChangeEvent(event: Event): Promise<void> {
-    this.loading.set(true);
     const target = event.target as HTMLInputElement;
     const files = Array.from(target.files || []);
-    this.handleFiles(files);
+    await this.handleFiles(files);
   }
 }
