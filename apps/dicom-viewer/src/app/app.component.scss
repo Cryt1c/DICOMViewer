@@ -2,6 +2,11 @@ main {
   padding: 1em;
 }
 
+mat-sidenav-container {
+  // Fill the screen minus the surrounding main padding
+  height: calc(100vh - 2em);
+}
+
 main.fullscreen {
   padding: 0;
   height: 100vh;
@@ -40,4 +45,13 @@ mat-sidenav-content {
 
 mat-sidenav {
   width: 700px;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+
+  dicom-tree {
+    flex: 1;
+    min-height: 0;
+    overflow-y: auto;
+  }
 }
