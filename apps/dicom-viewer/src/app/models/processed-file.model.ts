@@ -1,9 +1,15 @@
 export interface ProcessedFileMeta {
-  width: number;
-  height: number;
+  rows: number;
+  cols: number;
   series_instance_uid: string;
   acquisition_number: number | null;
-  order: number;
+  image_position_patient: number[] | null;
+  image_orientation_patient: number[] | null;
+  pixel_spacing: [number, number] | null;
+  slice_thickness: number | null;
+  signed: boolean;
+  default_window: [number, number] | null;
+  instance_number: number | null;
   patient_id: string;
   study_instance_uid: string;
   study_description: string | null;
@@ -14,7 +20,6 @@ export interface ProcessedFileMeta {
   modality: string | null;
   body_part_examined: string | null;
   sop_instance_uid: string;
-  instance_number: number | null;
   table_position: number | null;
 }
 
@@ -28,10 +33,8 @@ export interface DecodeWorkerResult {
   type: 'result';
   id: number;
   meta: ProcessedFileMeta;
-  luma: ArrayBuffer;
-  readMs: number;
-  parseMs: number;
-  decodeMs: number;
+  /** Raw un-windowed u16 samples of the frame (row-major). */
+  pixels: ArrayBuffer;
 }
 
 export interface DecodeWorkerError {

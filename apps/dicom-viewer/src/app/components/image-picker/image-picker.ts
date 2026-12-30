@@ -4,23 +4,26 @@ import {
   Input,
   Output,
   Signal,
+  booleanAttribute,
+  computed,
   inject,
   signal,
   WritableSignal,
 } from '@angular/core';
 import { CommonModule } from '@angular/common';
-import {
-  DicomViewer,
-  MetaData,
-} from '../../../../../../dist/dicom-viewer-rs/dicom_viewer_rs';
+import type { DicomViewer } from '../../../../../../libs/dicom-viewer-rs/public-api';
 import { DicomHierarchy } from '../../models/dicom-hierarchy.model';
+import { ViewerMetadata } from '../../models/viewer-metadata.model';
 import { MatProgressSpinnerModule } from '@angular/material/progress-spinner';
+import { MatProgressBarModule } from '@angular/material/progress-bar';
 import { DragAndDropComponent } from '../drag-and-drop/drag-and-drop';
 import { MatButtonModule } from '@angular/material/button';
-import { MatCheckboxModule } from '@angular/material/checkbox';
+import { MatMenuModule } from '@angular/material/menu';
+import { MatIconModule } from '@angular/material/icon';
 import {
   DecodePoolService,
   filterDicomFiles,
+  DecodeProgress,
   ProcessFilesOutcome,
 } from '../../services/decode-pool.service';
 
@@ -29,23 +32,36 @@ import {
   imports: [
     CommonModule,
     MatProgressSpinnerModule,
+    MatProgressBarModule,
     MatButtonModule,
-    MatCheckboxModule,
+    MatMenuModule,
+    MatIconModule,
     DragAndDropComponent,
   ],
   templateUrl: './image-picker.html',
   styleUrl: './image-picker.css',
 })
 export class ImagePickerComponent {
-  loading: WritableSignal<boolean | null> = signal(false);
-  isDraggedOver: boolean = false;
+  loading: WritableSignal<boolean> = signal(false);
+  /** Decode progress while loading, null before/after. */
+  progress: WritableSignal<DecodeProgress | null> = signal(null);
+  /** Per-file failures of the last load, shown in an expandable list. */
+  failedFiles: WritableSignal<{ name: string; message: string }[]> = signal([]);
+  loadingTitle = computed(() => {
+    const p = this.progress();
+    return p ? `Decoding ${p.done}/${p.total} files…` : 'Decoding DICOM files…';
+  });
+  progressPercent = computed(() => {
+    const p = this.progress();
+    return p && p.total > 0 ? (p.done / p.total) * 100 : 0;
+  });
+  /** True = large first-run drop zone, false = compact toolbar row. */
+  @Input({ transform: booleanAttribute }) centered = false;
   private pool = inject(DecodePoolService);
-  singleThreaded: WritableSignal<boolean> = signal(false);
   @Input({ required: true }) dicomViewer!: Signal<DicomViewer | null>;
-  @Input({ required: true }) metadata!: Signal<MetaData | null>;
   @Input({ required: true })
   dicomHierarchy!: WritableSignal<DicomHierarchy | null>;
-  @Output() getMetadata = new EventEmitter<null>();
+  @Output() metadataChange = new EventEmitter<ViewerMetadata>();
   @Output() openSnackBar = new EventEmitter<{
     message: string;
     action: string;
@@ -53,48 +69,51 @@ export class ImagePickerComponent {
 
   async handleFiles(files: File[]): Promise<void> {
     const dicomViewer = this.dicomViewer();
-    if (!dicomViewer) {
+    // A second drop during a running load would interleave two decodes;
+    // the drop targets are disabled meanwhile, this is the backstop.
+    if (!dicomViewer || this.loading()) {
       return;
     }
     this.loading.set(true);
+    this.progress.set(null);
+    this.failedFiles.set([]);
     try {
       const { dicom, skipped } = await filterDicomFiles(files);
       if (dicom.length === 0) {
         throw new Error('no DICOM files found');
       }
 
-      const start = performance.now();
-      const outcome: ProcessFilesOutcome = this.singleThreaded()
-        ? await this.pool.processSequential(dicom)
-        : await this.pool.process(dicom);
+      const outcome: ProcessFilesOutcome = await this.pool.process(
+        dicom,
+        progress => this.progress.set(progress)
+      );
       if (outcome.ok.length === 0) {
+        this.failedFiles.set(outcome.failed);
         throw new Error(
           outcome.failed[0]?.message ?? 'could not process any file'
         );
       }
 
+      // Worker-decoded frames stream into the WASM store, which assembles
+      // them into one sorted 3D volume per series (or acquisition group).
       dicomViewer.begin_read();
       for (const file of outcome.ok) {
-        dicomViewer.add_processed_file(file.meta, new Uint8Array(file.luma));
+        dicomViewer.add_processed_file(file.meta, file.pixels);
       }
       dicomViewer.finish_read();
-      const totalMs = performance.now() - start;
 
-      console.log(
-        `dicom load: ${outcome.ok.length}/${dicom.length} files | file reading Σ${outcome.readMs.toFixed(0)}ms, parsing Σ${outcome.parseMs.toFixed(0)}ms, decoding Σ${outcome.decodeMs.toFixed(0)}ms, total ${totalMs.toFixed(0)}ms`
-      );
-
-      dicomViewer.render_image_at_index(0);
-      let dicomHierarchy: DicomHierarchy = dicomViewer.get_dicom_hierarchy();
+      const dicomHierarchy: DicomHierarchy = dicomViewer.get_dicom_hierarchy();
       this.dicomHierarchy.set(dicomHierarchy);
-      this.getMetadata.emit();
+      const metadata: ViewerMetadata = dicomViewer.get_metadata();
+      this.metadataChange.emit(metadata);
       const failedSuffix =
         outcome.failed.length > 0 ? `, ${outcome.failed.length} failed` : '';
       const skippedSuffix = skipped > 0 ? `, ${skipped} non-DICOM skipped` : '';
+      this.failedFiles.set(outcome.failed);
       this.openSnackBar.emit({
         message:
           '✅ ' +
-          this.metadata()?.total +
+          metadata.total +
           ' files successfully loaded' +
           failedSuffix +
           skippedSuffix,
@@ -102,13 +121,15 @@ export class ImagePickerComponent {
       });
     } catch (error: any) {
       this.dicomHierarchy.set(null);
-      this.getMetadata.emit();
+      const metadata: ViewerMetadata = dicomViewer.get_metadata();
+      this.metadataChange.emit(metadata);
       this.openSnackBar.emit({
         message: '⚠️ Could not load files: ' + error.message,
         action: 'Close',
       });
     } finally {
       this.loading.set(false);
+      this.progress.set(null);
     }
   }
 

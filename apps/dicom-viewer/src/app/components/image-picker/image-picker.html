@@ -1,27 +1,104 @@
-<div class="image-picker">
-  <div class="buttonarea">
-    <mat-spinner diameter="48" *ngIf="loading(); else uploadButton">
-    </mat-spinner>
-    <ng-template #uploadButton>
-      <button type="button" mat-flat-button (click)="fileinput.click()">
-        Select file(s)
-      </button>
-      or
-      <button type="button" mat-flat-button (click)="folderinput.click()">
-        Select folder
-      </button>
-      or Drop file(s) here:
-      <drag-and-drop (handleFiles)="handleFiles($event)"> </drag-and-drop>
-      <mat-checkbox
-        [checked]="singleThreaded()"
-        (change)="singleThreaded.set($event.checked)">
-        single-threaded loading (benchmark)
-      </mat-checkbox>
-      <p class="footnote">
-        The files are only processed locally and do not leave your device.
-      </p>
-    </ng-template>
-  </div>
+<div class="image-picker" [class.centered]="centered">
+  @if (centered) {
+    <!-- First-run state: the entire content area is the drop target,
+         with the hero card centered inside it. -->
+    <drag-and-drop
+      class="full-zone"
+      [disabled]="!!loading()"
+      (handleFiles)="handleFiles($event)">
+      <div class="hero-zone">
+        @if (loading()) {
+          <mat-spinner diameter="64" />
+          <p class="hero-title">{{ loadingTitle() }}</p>
+          @if (progress(); as p) {
+            <mat-progress-bar
+              mode="determinate"
+              [value]="progressPercent()" />
+            <p class="hero-subtitle">{{ p.done }} of {{ p.total }} files</p>
+          }
+        } @else {
+          <mat-icon
+            class="hero-icon"
+            aria-hidden="true">medical_information</mat-icon>
+          <p class="hero-title">Drop DICOM files or folders</p>
+          <p class="hero-subtitle">
+            Files are processed locally and never leave your device.
+          </p>
+          <div class="hero-actions">
+            <button
+              type="button"
+              mat-stroked-button
+              [disabled]="loading()"
+              (click)="fileinput.click()">
+              <mat-icon>file_open</mat-icon>
+              Select file(s)
+            </button>
+            <button
+              type="button"
+              mat-stroked-button
+              [disabled]="loading()"
+              (click)="folderinput.click()">
+              <mat-icon>folder_open</mat-icon>
+              Select folder
+            </button>
+          </div>
+        }
+      </div>
+    </drag-and-drop>
+  } @else {
+    <!-- Toolbar state: compact row at the top of the sidenav. -->
+    @if (loading()) {
+      <div class="picker-row">
+        <mat-spinner diameter="24" />
+        <span class="hint">{{ loadingTitle() }}</span>
+        <mat-progress-bar mode="determinate" [value]="progressPercent()" />
+      </div>
+    } @else {
+      <drag-and-drop
+        class="picker-row"
+        [disabled]="!!loading()"
+        (handleFiles)="handleFiles($event)">
+        <button
+          type="button"
+          mat-flat-button
+          [disabled]="loading()"
+          [matMenuTriggerFor]="loadMenu">
+          <mat-icon>upload_file</mat-icon>
+          Load DICOM files
+        </button>
+        <span class="hint">or drop anywhere</span>
+      </drag-and-drop>
+    }
+    <p class="privacy">
+      Files are processed locally and never leave your device.
+    </p>
+  }
+  @if (failedFiles().length > 0) {
+    <details class="failures">
+      <summary>
+        {{ failedFiles().length }}
+        {{ failedFiles().length === 1 ? 'file' : 'files' }} failed — show
+        details
+      </summary>
+      <ul>
+        @for (failure of failedFiles(); track failure.name) {
+          <li>
+            <span class="file">{{ failure.name }}</span>: {{ failure.message }}
+          </li>
+        }
+      </ul>
+    </details>
+  }
+  <mat-menu #loadMenu="matMenu">
+    <button type="button" mat-menu-item (click)="fileinput.click()">
+      <mat-icon>file_open</mat-icon>
+      Select file(s)
+    </button>
+    <button type="button" mat-menu-item (click)="folderinput.click()">
+      <mat-icon>folder_open</mat-icon>
+      Select folder
+    </button>
+  </mat-menu>
   <input
     #folderinput
     webkitdirectory

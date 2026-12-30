@@ -1,3 +1,120 @@
-.buttonarea {
-  min-height: 72px;
+.image-picker.centered {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+}
+
+/* First-run state: the drop target covers the entire content area; the
+   hero card is centered inside it. */
+.full-zone {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+}
+
+.hero-zone {
+  max-width: 460px;
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+  padding: 48px 32px;
+  border: 2px dashed rgba(128, 128, 128, 0.5);
+  border-radius: 16px;
+  text-align: center;
+  transition: border-color 150ms ease;
+
+  .hero-icon {
+    font-size: 56px;
+    width: 56px;
+    height: 56px;
+  }
+
+  .hero-title {
+    margin: 0;
+    font-size: 22px;
+    font-weight: 500;
+  }
+
+  .hero-subtitle {
+    margin: 0;
+    font-size: 14px;
+    opacity: 0.7;
+  }
+
+  .hero-actions {
+    display: flex;
+    gap: 12px;
+    margin-top: 8px;
+    flex-wrap: wrap;
+    justify-content: center;
+  }
+}
+
+/* Compact toolbar row at the top of the sidenav. The whole row is a
+   drop target, so dropped files land in the same pipeline. */
+.picker-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px;
+  border-radius: 8px;
+  border: 1px dashed transparent;
+  min-height: 44px;
+
+  &.drag-over {
+    border-color: rgba(128, 128, 128, 0.6);
+  }
+
+  .hint {
+    font-size: 12px;
+    opacity: 0.7;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  mat-progress-bar {
+    flex: 1;
+    min-width: 0;
+  }
+}
+
+.hero-zone {
+  mat-progress-bar {
+    width: 80%;
+    max-width: 320px;
+  }
+}
+
+/* Expandable per-file failure list of the last load. */
+.failures {
+  margin: 4px 8px;
+  font-size: 12px;
+
+  summary {
+    cursor: pointer;
+    opacity: 0.8;
+  }
+
+  ul {
+    margin: 4px 0 0;
+    padding-left: 18px;
+    max-height: 120px;
+    overflow-y: auto;
+  }
+
+  .file {
+    font-family: monospace;
+  }
+}
+
+/* Privacy notice, always visible in the toolbar variant. */
+.privacy {
+  margin: 4px 8px 8px;
+  font-size: 11px;
+  opacity: 0.7;
 }

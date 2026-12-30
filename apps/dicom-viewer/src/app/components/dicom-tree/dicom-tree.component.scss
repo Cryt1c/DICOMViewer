@@ -1,0 +1,37 @@
+// Compact rows: Material's default 48px tree node height and 48px button
+// touch targets make the hierarchy sprawl vertically.
+mat-tree-node {
+  min-height: 28px;
+  font-size: 13px;
+  align-items: center;
+
+  button {
+    line-height: 28px;
+    min-height: 28px;
+    padding: 0 6px;
+  }
+
+  // Icon buttons are 40px by default; shrink them to the row height.
+  ::ng-deep .mat-mdc-icon-button {
+    --mdc-icon-button-state-layer-size: 28px;
+    width: 28px;
+    height: 28px;
+    padding: 0;
+  }
+
+  // MDC injects invisible 48px touch targets that stretch every row.
+  ::ng-deep .mat-mdc-button-touch-target {
+    display: none;
+  }
+}
+
+// Node-type icon: fit the compact row and leave a little gap before the
+// toggle/label.
+mat-tree-node .tree-node-icon {
+  width: 16px;
+  height: 16px;
+  font-size: 16px;
+  line-height: 16px;
+  margin-right: 4px;
+  flex-shrink: 0;
+}

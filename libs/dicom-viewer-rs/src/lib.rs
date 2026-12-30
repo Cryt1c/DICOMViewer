@@ -1,53 +1,194 @@
 use dicom_hierarchy::DicomHierarchy;
-use image_repository::ImageRepository;
+use image_repository::{ImageRepository, SeriesInfo};
+use js_sys::{Object, Reflect, Uint16Array};
 use processing::ProcessedFileMeta;
-use renderer::Renderer;
-use tracing::debug;
-use tracing_wasm::WASMLayerConfigBuilder;
+use serde::Serialize;
 use wasm_bindgen::prelude::*;
 
 mod dicom_hierarchy;
-mod image;
 mod image_repository;
 mod processing;
-mod renderer;
 
+#[cfg(test)]
+mod repro_tests {
+    use crate::image_repository::{ImageRepository, StagedFrame};
+    use crate::processing::decode_dicom_object;
+
+    /// Reproduces the worker-pool pipeline natively: parse + decode every
+    /// file of a directory, stage the frames one by one, then finish and
+    /// dump the resulting volumes.
+    ///
+    /// Run with: DICOM_REPRO_DIR=/path/to/series cargo test --lib repro -- --nocapture
+    #[test]
+    fn repro_series_assembly() {
+        let dir = match std::env::var("DICOM_REPRO_DIR") {
+            Ok(dir) => dir,
+            Err(_) => {
+                eprintln!("skipping: DICOM_REPRO_DIR is not set");
+                return;
+            }
+        };
+        let mut paths: Vec<std::path::PathBuf> = std::fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(|entry| entry.ok().map(|entry| entry.path()))
+            .filter(|path| {
+                path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("dcm"))
+            })
+            .collect();
+        paths.sort();
+        assert!(!paths.is_empty(), "no .dcm files in {dir}");
+
+        let mut repo = ImageRepository::new();
+        for path in &paths {
+            let bytes = std::fs::read(path).unwrap();
+            let cursor = std::io::Cursor::new(&bytes[..]);
+            let dicom_object = dicom_object::from_reader(cursor).unwrap();
+            let (meta, pixels) = decode_dicom_object(&dicom_object)
+                .unwrap()
+                .parts();
+            repo.add_frame(
+                &meta.series_instance_uid,
+                StagedFrame::from_meta(&meta, pixels),
+            );
+        }
+
+        let total = repo.finish_staging();
+        println!("finish: staged={total}");
+        for (key, slice_count) in repo.debug_volumes() {
+            let info = repo.get_series_info(&key).unwrap();
+            println!(
+                "volume {key}: slices={slice_count} rows={} cols={} \
+                 row_spacing={:.3} col_spacing={:.3} thickness={:.3} \
+                 origin={:?} slice_spacing={:.3} min={} max={} signed={}",
+                info.rows,
+                info.cols,
+                info.row_spacing,
+                info.col_spacing,
+                info.slice_thickness,
+                info.origin,
+                info.slice_spacing,
+                info.min_value,
+                info.max_value,
+                info.signed
+            );
+        }
+    }
+}
+
+const ACQUISITION_KEY_SEPARATOR: &str = "_acq_";
+const UNKNOWN_ACQUISITION_KEY: &str = "Unknown";
+
+pub(crate) fn acquisition_key(acquisition_number: Option<u16>) -> String {
+    acquisition_number
+        .map(|acquisition_number| acquisition_number.to_string())
+        .unwrap_or_else(|| UNKNOWN_ACQUISITION_KEY.to_string())
+}
+
+/// WASM-side DICOM parser and volume store.
+///
+/// Rendering used to live here as well (CPU interpolation and a WebGPU 3D
+/// texture path drawing to a 2D canvas). It now lives in Cornerstone3D on
+/// the Angular side: this library only parses DICOM files, assembles one 3D
+/// [`Volume`] per series (or acquisition group) and serves raw, un-windowed
+/// `u16` slice data plus geometry to JS. All exports are synchronous, so
+/// JS never has to serialize calls to avoid overlapping WASM borrows.
+///
+/// Files reach the store through the worker pool, which parses and
+/// decodes per file in dedicated workers and hands the results over via
+/// `begin_read`/`add_processed_file`/`finish_read`.
 #[wasm_bindgen]
 struct DicomViewer {
     metadata: MetaData,
     dicom_hierarchy: DicomHierarchy,
     #[wasm_bindgen(skip)]
     image_repository: ImageRepository,
-    #[wasm_bindgen(skip)]
-    renderer: Renderer,
 }
 
-#[wasm_bindgen]
-#[derive(Clone)]
+/// Snapshot of the viewer state, serialized to a plain JS object for the UI.
+///
+/// Keeping it a plain serializable struct (instead of a `#[wasm_bindgen]`
+/// type) means JS reads fields instead of calling wasm getters, and the value
+/// is a detached copy - JS can hold on to it without keeping Rust borrowed.
+///
+/// `current_index` and the MPR orientation were dropped: slice position and
+/// orientation are Cornerstone3D viewport state now, not WASM state.
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
 struct MetaData {
     pub total: usize,
-    pub current_index: usize,
     pub series_total: usize,
-    current_series_instance_uid: Option<String>,
+    pub current_series_instance_uid: Option<String>,
 }
 
-#[wasm_bindgen]
 impl MetaData {
-    #[wasm_bindgen]
-    pub fn new() -> Self {
+    fn new() -> Self {
         Self {
             total: 0,
-            current_index: 0,
             series_total: 0,
             current_series_instance_uid: None,
         }
     }
 
-    pub fn get_current_series_instance_uid(&self) -> JsValue {
-        let Some(current_series_instance_uid) = &self.current_series_instance_uid else {
-            return String::from("Not filtered").into();
-        };
-        current_series_instance_uid.into()
+    fn to_js(&self) -> JsValue {
+        to_js(self)
+    }
+}
+
+/// Serializes a plain Rust struct into a JS object. `None` becomes `null`
+/// (instead of the serde-wasm-bindgen default of `undefined`) so the
+/// TypeScript interfaces can use `| null`.
+fn to_js<T: Serialize>(value: &T) -> JsValue {
+    let serializer = serde_wasm_bindgen::Serializer::new().serialize_missing_as_null(true);
+    value
+        .serialize(&serializer)
+        .expect("value should be serializable")
+}
+
+/// Offset applied to signed samples (CT Hounsfield units) so they fit the
+/// volume's u16 element type. True HU values are volume values minus this
+/// offset; the Cornerstone3D side applies the same offset when windowing.
+pub const SIGNED_STORAGE_OFFSET: i32 = 32768;
+
+/// Geometry of one series volume, as consumed by the Cornerstone3D
+/// metadata provider on the Angular side.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SeriesInfoJs {
+    slice_count: usize,
+    rows: usize,
+    cols: usize,
+    row_spacing: f32,
+    col_spacing: f32,
+    slice_thickness: f32,
+    /// Row/column direction cosines (`ImageOrientationPatient`).
+    orientation: [f32; 6],
+    /// Position of the slice served at index 0 (`ImagePositionPatient`).
+    origin: [f32; 3],
+    /// Measured distance between slices along the slice normal, mm.
+    slice_spacing: f32,
+    min_value: u16,
+    max_value: u16,
+    signed: bool,
+    default_window: Option<(f32, f32)>,
+}
+
+impl From<SeriesInfo> for SeriesInfoJs {
+    fn from(info: SeriesInfo) -> Self {
+        Self {
+            slice_count: info.slice_count,
+            rows: info.rows,
+            cols: info.cols,
+            row_spacing: info.row_spacing,
+            col_spacing: info.col_spacing,
+            slice_thickness: info.slice_thickness,
+            orientation: info.orientation,
+            origin: info.origin,
+            slice_spacing: info.slice_spacing,
+            min_value: info.min_value,
+            max_value: info.max_value,
+            signed: info.signed,
+            default_window: info.default_window,
+        }
     }
 }
 
@@ -57,7 +198,7 @@ impl DicomViewer {
     pub fn new() -> Self {
         console_error_panic_hook::set_once();
 
-        let mut builder = WASMLayerConfigBuilder::new();
+        let mut builder = tracing_wasm::WASMLayerConfigBuilder::new();
         #[cfg(debug_assertions)]
         builder.set_max_level(tracing::Level::DEBUG);
         #[cfg(not(debug_assertions))]
@@ -69,108 +210,126 @@ impl DicomViewer {
             metadata: MetaData::new(),
             dicom_hierarchy: DicomHierarchy::new(),
             image_repository: ImageRepository::new(),
-            renderer: Renderer::new("viewer-canvas"),
         }
     }
 
-    #[wasm_bindgen]
-    pub fn reset_filter(&mut self) {
-        self.metadata.current_series_instance_uid = None;
-        self.metadata.series_total = self
-            .image_repository
-            .filter_indices(&self.metadata.current_series_instance_uid);
-        self.render_image_at_index(0);
-    }
-
+    /// Starts a worker-pool load: resets hierarchy, repository and
+    /// metadata so `add_processed_file` can stream results in.
     #[wasm_bindgen]
     pub fn begin_read(&mut self) {
         self.metadata = MetaData::new();
-        self.image_repository = ImageRepository::new();
         self.dicom_hierarchy = DicomHierarchy::new();
-        self.renderer.clear_canvas();
+        self.image_repository = ImageRepository::new();
     }
 
+    /// Stages one worker-decoded frame (see `processing::parse_file`) and
+    /// adds its hierarchy entry.
     #[wasm_bindgen]
-    pub fn add_processed_file(&mut self, meta: JsValue, luma: Vec<u8>) -> Result<(), JsError> {
+    pub fn add_processed_file(&mut self, meta: JsValue, pixels: Vec<u16>) -> Result<(), JsError> {
         let meta: ProcessedFileMeta =
             serde_wasm_bindgen::from_value(meta).map_err(|e| JsError::new(&e.to_string()))?;
         self.dicom_hierarchy.add_processed(&meta);
-        self.image_repository.add_image_data(
-            meta.width,
-            meta.height,
-            luma,
-            meta.series_instance_uid,
-            meta.acquisition_number,
-            meta.order,
+        self.image_repository.add_frame(
+            &meta.series_instance_uid,
+            image_repository::StagedFrame::from_meta(&meta, pixels),
         );
         Ok(())
     }
 
+    /// Assembles all staged frames into volumes and refreshes the
+    /// metadata snapshot.
     #[wasm_bindgen]
-    pub fn finish_read(&mut self) {
-        self.metadata.total = self
-            .image_repository
-            .filter_indices(&self.metadata.current_series_instance_uid);
-        self.metadata.series_total = self.metadata.total;
+    pub fn finish_read(&mut self) -> Result<(), JsError> {
+        let total = self.image_repository.finish_staging();
+
+        // Keep the user's selection (they may have browsed the tree while
+        // the progressive load was running); only fall back to the
+        // preferred series when none is selected or the selected volume
+        // did not survive the final assembly.
+        let keep_current = self
+            .metadata
+            .current_series_instance_uid
+            .as_deref()
+            .is_some_and(|current| self.image_repository.slice_count(current) > 0);
+        if !keep_current {
+            let Some(first_series_instance_uid) =
+                self.image_repository.first_series_key()
+            else {
+                return Err(JsError::new(
+                    "no DICOM series could be assembled into a volume \
+                     (no decodable pixel data, or inconsistent dimensions)",
+                ));
+            };
+            self.metadata.current_series_instance_uid =
+                Some(first_series_instance_uid.clone());
+            self.metadata.series_total =
+                self.image_repository.slice_count(&first_series_instance_uid);
+        } else if let Some(current) = self.metadata.current_series_instance_uid.clone() {
+            self.metadata.series_total = self.image_repository.slice_count(&current);
+        }
+        self.metadata.total = total;
+        Ok(())
     }
 
     #[wasm_bindgen]
-    pub fn render_image_at_index(&mut self, index: usize) {
-        let Some(image) = self.image_repository.get_image_at_index(index) else {
-            debug!("Image at index {} not found", index);
-            return;
-        };
-        self.metadata.current_index = index;
-        self.renderer.render_to_context(image);
-    }
-
-    #[wasm_bindgen]
-    pub fn set_current_series_instance_uid(&mut self, filter_key: String) {
-        self.metadata.current_series_instance_uid = Some(filter_key);
-        self.metadata.current_index = 0;
-        self.metadata.series_total = self
-            .image_repository
-            .filter_indices(&self.metadata.current_series_instance_uid);
-        self.render_image_at_index(0);
-    }
-
-    #[wasm_bindgen]
-    pub fn render_next_file(&mut self) {
-        self.metadata.current_index += 1;
-        let Some(image) = self
-            .image_repository
-            .get_image_at_index(self.metadata.current_index)
-        else {
-            self.metadata.current_index -= 1;
-            debug!("Next image at {} not found", self.metadata.current_index);
-            return;
-        };
-        self.renderer.render_to_context(image);
-    }
-
-    #[wasm_bindgen]
-    pub fn render_previous_file(&mut self) {
-        self.metadata.current_index = self.metadata.current_index.saturating_sub(1);
-        let Some(image) = self
-            .image_repository
-            .get_image_at_index(self.metadata.current_index)
-        else {
-            debug!(
-                "Previous image at {} not found",
-                self.metadata.current_index
-            );
-            return;
-        };
-        self.renderer.render_to_context(image);
-    }
-
-    #[wasm_bindgen]
-    pub fn get_metadata(&self) -> MetaData {
-        self.metadata.clone()
+    pub fn get_metadata(&self) -> JsValue {
+        self.metadata.to_js()
     }
 
     #[wasm_bindgen]
     pub fn get_dicom_hierarchy(&self) -> JsValue {
         serde_wasm_bindgen::to_value(&self.dicom_hierarchy).unwrap()
+    }
+
+    /// Selects the series to display. Cornerstone3D fetches the volume for
+    /// it via `get_series_info`/`get_slice`; no rendering happens here.
+    #[wasm_bindgen]
+    pub fn set_current_series_instance_uid(&mut self, series_instance_uid: String) -> JsValue {
+        self.metadata.current_series_instance_uid = Some(series_instance_uid.clone());
+        self.metadata.series_total = self.image_repository.slice_count(&series_instance_uid);
+        self.metadata.to_js()
+    }
+
+    /// Geometry of one series volume (dimensions and spacing in mm).
+    #[wasm_bindgen]
+    pub fn get_series_info(&mut self, series_instance_uid: String) -> Result<JsValue, JsError> {
+        let Some(info) = self.image_repository.get_series_info(&series_instance_uid) else {
+            return Err(JsError::new(&format!(
+                "unknown series: {series_instance_uid}"
+            )));
+        };
+        Ok(to_js(&SeriesInfoJs::from(info)))
+    }
+
+    /// Raw pixel data of one axial slice, handed to JS as a `Uint16Array`
+    /// in a plain object together with its dimensions.
+    ///
+    /// The pixels are the raw stored values as assembled into the volume -
+    /// no windowing, no `Luma` to RGBA expansion - so Cornerstone3D can
+    /// apply its own VOI LUT and window/level on the full bit depth.
+    #[wasm_bindgen]
+    pub fn get_slice(
+        &self,
+        series_instance_uid: String,
+        index: usize,
+    ) -> Result<JsValue, JsError> {
+        let Some(slice) = self
+            .image_repository
+            .get_axial_slice(&series_instance_uid, index)
+        else {
+            return Err(JsError::new(&format!(
+                "no slice {index} in series {series_instance_uid}"
+            )));
+        };
+
+        let object = Object::new();
+        let js_error = |value: JsValue| JsError::new(&value.as_string().unwrap_or_default());
+        Reflect::set(&object, &"data".into(), &Uint16Array::from(&slice.data[..]))
+            .map_err(js_error)?;
+        Reflect::set(&object, &"rows".into(), &JsValue::from(slice.rows as u32))
+            .map_err(js_error)?;
+        Reflect::set(&object, &"cols".into(), &JsValue::from(slice.cols as u32))
+            .map_err(js_error)?;
+        Ok(object.into())
     }
 }

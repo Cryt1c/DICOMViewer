@@ -1,44 +1,105 @@
-mat-slider {
+.content {
+  display: flex;
+  flex-direction: column;
+  position: relative;
   width: 100%;
+  flex: 1;
+  min-height: 0;
 }
 
-.metadata {
+.mpr-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 0.5em;
+  padding: 0.5em;
+  width: 100%;
+  box-sizing: border-box;
+}
+
+.mpr-cell {
+  position: relative;
+  aspect-ratio: 1;
+  min-width: 0;
+  overflow: hidden;
+}
+
+// Cornerstone3D takes over this element and fills it with its own canvas.
+.cornerstone-element {
+  width: 100%;
+  height: 100%;
+}
+
+.orientation-label,
+.slice-label {
+  position: absolute;
+  z-index: 10;
+  background: rgba(0, 0, 0, 0.45);
+  color: #fff;
+  padding: 0.1em 0.5em;
+  border-radius: 4px;
+  font-size: 0.9em;
+  pointer-events: none;
+}
+
+.orientation-label {
+  top: 0.4em;
+  left: 0.4em;
+  text-transform: capitalize;
+}
+
+.slice-label {
+  bottom: 0.4em;
+  right: 0.4em;
+}
+
+.meta-data {
   text-align: center;
 }
 
-.fullscreen-container {
+.placeholder {
   display: flex;
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  width: 100%;
-  height: 100%;
+  min-height: 200px;
   gap: 1em;
 }
 
-.fullscreen-container .canvas-wrapper {
-  flex: 1;
+.loading-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 20;
   display: flex;
   align-items: center;
   justify-content: center;
-  overflow: hidden;
+  background: rgba(0, 0, 0, 0.4);
 }
 
-.fullscreen-container canvas {
-  max-width: 90vmin;
-  max-height: 90vmin;
-  width: auto;
-  height: auto;
+.fullscreen-container {
+  width: 100%;
+  height: 100%;
 }
 
-.fullscreen-container .controls {
-  width: 60%;
-  max-width: 600px;
+.fullscreen-container .mpr-grid {
+  flex: 1;
+  min-height: 0;
+  // In fullscreen the cells fill the remaining space instead of keeping
+  // their square aspect ratio, so the viewports use the entire screen.
+  grid-template-rows: minmax(0, 1fr);
+  height: 100%;
+  box-sizing: border-box;
 }
 
-.fullscreen-btn {
-  position: absolute;
-  top: 1em;
-  right: 1em;
-  z-index: 10;
+.fullscreen-container .mpr-cell {
+  aspect-ratio: unset;
+}
+
+// Menu bar above the MPR grid: viewport-related controls live here.
+.viewport-controls {
+  display: flex;
+  align-items: center;
+  gap: 0.25em;
+  // Controls align right, next to where more options will appear.
+  justify-content: flex-end;
+  padding: 0.25em 0.5em 0;
 }

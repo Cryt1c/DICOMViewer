@@ -28,7 +28,7 @@ struct Series {
 }
 #[derive(Debug, Serialize)]
 struct Instance {
-    instance_number: Option<u16>,
+    instance_number: Option<i32>,
     table_position: Option<f32>,
     acquisition_number: Option<u16>,
 }

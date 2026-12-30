@@ -5,11 +5,13 @@ Ranked list of further improvements for the worker-pool loading pipeline.
 ## High value
 
 - [ ] **Time-to-first-image (progressive loading).** The user currently waits for all
-  files (e.g. ~590ms for 501) before anything renders. `begin_read` / `add_processed_file`
-  / `finish_read` is already an incremental API — make `DecodePoolService.process()` invoke
-  a callback per result as it arrives, assemble and render slice 0 the moment it lands,
-  let the rest trickle in. Perceived load time drops to ~50ms. This is the
-  "progressive image loading" roadmap item.
+  files before anything renders. A first implementation (per-result streaming into WASM +
+  `progress_read` partial assembly + renderer reload-on-growth) was reverted: swapping a
+  live Cornerstone volume for a bigger one required fragile cache purging and caused
+  stale-frame bugs. The promising approach is the inverse: keep the fast Rust decode, but
+  create the Cornerstone volume once with its final slice count and let the `wasmdicom:`
+  loader serve frames as they land (Cornerstone's streaming model renders per arriving
+  frame without reloads).
 
 - [ ] **The display buffer is a dead end for the roadmap.** The pipeline bakes an 8-bit,
   ≤512×512 resized image and discards both the original resolution and the raw values.

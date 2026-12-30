@@ -3,23 +3,24 @@ import {
   DecodeWorkerResponse,
   ProcessedFileMeta,
 } from '../models/processed-file.model';
-import {
-  initDicomViewerRs,
-  parse_file,
-} from '../../../../../libs/dicom-viewer-rs/public-api';
+import { initDicomViewerRs } from '../../../../../libs/dicom-viewer-rs/public-api';
 
 export interface ProcessedFileResult {
   id: number;
   meta: ProcessedFileMeta;
-  luma: ArrayBuffer;
+  /** Raw un-windowed u16 samples of the frame (row-major). */
+  pixels: Uint16Array;
 }
 
 export interface ProcessFilesOutcome {
   ok: ProcessedFileResult[];
-  failed: { id: number; message: string }[];
-  readMs: number;
-  parseMs: number;
-  decodeMs: number;
+  failed: { id: number; name: string; message: string }[];
+}
+
+/** Load progress, reported after every finished file. */
+export interface DecodeProgress {
+  done: number;
+  total: number;
 }
 
 const DICOM_MAGIC_OFFSET = 128;
@@ -109,13 +110,13 @@ export class DecodePoolService {
     return this.modulePromise.catch(() => undefined);
   }
 
-  async process(files: File[]): Promise<ProcessFilesOutcome> {
+  async process(
+    files: File[],
+    onProgress?: (progress: DecodeProgress) => void
+  ): Promise<ProcessFilesOutcome> {
     const outcome: ProcessFilesOutcome = {
       ok: [],
       failed: [],
-      readMs: 0,
-      parseMs: 0,
-      decodeMs: 0,
     };
     if (files.length === 0) {
       return outcome;
@@ -132,6 +133,25 @@ export class DecodePoolService {
       let nextId = 0;
       let completed = 0;
       const currentId = new Map<Worker, number>();
+
+      const reportProgress = () => {
+        onProgress?.({ done: completed, total: files.length });
+      };
+
+      const fail = (id: number, message: string) => {
+        outcome.failed.push({
+          id,
+          name: files[id]?.name ?? `file #${id}`,
+          message,
+        });
+        completed += 1;
+        reportProgress();
+        if (completed === files.length) {
+          resolve(outcome);
+          return true;
+        }
+        return false;
+      };
 
       const dispatch = (worker: Worker) => {
         const id = nextId;
@@ -150,15 +170,17 @@ export class DecodePoolService {
             outcome.ok.push({
               id: message.id,
               meta: message.meta,
-              luma: message.luma,
+              pixels: new Uint16Array(message.pixels),
             });
-            outcome.readMs += message.readMs;
-            outcome.parseMs += message.parseMs;
-            outcome.decodeMs += message.decodeMs;
           } else {
-            outcome.failed.push({ id: message.id, message: message.message });
+            outcome.failed.push({
+              id: message.id,
+              name: files[message.id]?.name ?? `file #${message.id}`,
+              message: message.message,
+            });
           }
           completed += 1;
+          reportProgress();
           if (completed === files.length) {
             resolve(outcome);
             return;
@@ -166,13 +188,7 @@ export class DecodePoolService {
           dispatch(worker);
         };
         worker.onerror = (event: ErrorEvent) => {
-          outcome.failed.push({
-            id: currentId.get(worker) ?? -1,
-            message: event.message,
-          });
-          completed += 1;
-          if (completed === files.length) {
-            resolve(outcome);
+          if (fail(currentId.get(worker) ?? -1, event.message)) {
             return;
           }
           dispatch(worker);
@@ -180,54 +196,6 @@ export class DecodePoolService {
         dispatch(worker);
       }
     });
-  }
-
-  /**
-   * Single-threaded baseline: processes every file on the main thread with
-   * the same wasm calls and timing aggregation as the worker pool, so
-   * parallel and sequential loads are directly comparable.
-   */
-  async processSequential(files: File[]): Promise<ProcessFilesOutcome> {
-    const outcome: ProcessFilesOutcome = {
-      ok: [],
-      failed: [],
-      readMs: 0,
-      parseMs: 0,
-      decodeMs: 0,
-    };
-
-    for (const file of files) {
-      try {
-        const readStart = performance.now();
-        const bytes = new Uint8Array(await file.arrayBuffer());
-        outcome.readMs += performance.now() - readStart;
-
-        const parseStart = performance.now();
-        const parsed = parse_file(bytes);
-        outcome.parseMs += performance.now() - parseStart;
-
-        const decodeStart = performance.now();
-        const processed = parsed.decode();
-        const meta = processed.meta() as ProcessedFileMeta;
-        const luma = processed.luma();
-        processed.free();
-        parsed.free();
-        outcome.decodeMs += performance.now() - decodeStart;
-
-        outcome.ok.push({
-          id: outcome.ok.length,
-          meta,
-          luma: luma.slice().buffer,
-        });
-      } catch (error: unknown) {
-        outcome.failed.push({
-          id: outcome.ok.length + outcome.failed.length,
-          message: error instanceof Error ? error.message : String(error),
-        });
-      }
-    }
-
-    return outcome;
   }
 
   private getWorkers(count: number): Worker[] {
