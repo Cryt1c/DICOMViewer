@@ -146,7 +146,7 @@ fn to_js<T: Serialize>(value: &T) -> JsValue {
 
 /// Offset applied to signed samples (CT Hounsfield units) so they fit the
 /// volume's u16 element type. True HU values are volume values minus this
-/// offset; it matches `dicom_volume::volume_loader`.
+/// offset; the Cornerstone3D side applies the same offset when windowing.
 pub const SIGNED_STORAGE_OFFSET: i32 = 32768;
 
 /// Geometry of one series volume, as consumed by the Cornerstone3D

@@ -10,7 +10,7 @@ const UNKNOWN_STUDY_INSTANCE_UID: &str = "UNKNOWN";
 const UNKNOWN_SOP_INSTANCE_UID: &str = "UNKNOWN";
 
 /// Offset applied to signed samples (CT Hounsfield units) so they fit the
-/// volume's u16 element type. Must match `dicom_volume::volume_loader`.
+/// volume's u16 element type; consumers subtract it to recover true HU.
 pub const SIGNED_STORAGE_OFFSET: i32 = 32768;
 
 /// Everything a worker-decoded DICOM file carries across the worker
@@ -102,8 +102,8 @@ impl ProcessedFile {
 
     /// Raw un-windowed samples of the frame (row-major, `rows * cols`),
     /// returned to JS as a `Uint16Array`. Signed samples arrive shifted by
-    /// `SIGNED_STORAGE_OFFSET`, exactly like the single-threaded volume
-    /// assembly does, so both loading paths produce identical volumes.
+    /// `SIGNED_STORAGE_OFFSET`, so the assembled volumes hold true HU
+    /// values plus the offset.
     #[wasm_bindgen]
     pub fn pixels(&mut self) -> Vec<u16> {
         std::mem::take(&mut self.pixels)
@@ -140,8 +140,7 @@ pub(crate) fn decode_dicom_object(
     let pixel_data = dicom_object.decode_pixel_data()?;
     // `Identity` keeps the stored values (after modality rescale) instead
     // of applying the file's window level or a per-file min-max stretch,
-    // so pool-decoded frames are identical to the ones the single-
-    // threaded `VolumeLoader` path produces.
+    // so pool-decoded frames arrive un-windowed.
     let options = ConvertOptions::new().with_voi_lut(VoiLutOption::Identity);
 
     let signed = dicom_object
@@ -150,9 +149,9 @@ pub(crate) fn decode_dicom_object(
         .and_then(|element| element.to_int::<u16>().ok())
         .is_some_and(|representation| representation == 1);
 
-    // Mirrors `dicom_volume::volume_loader::decode_image`: signed samples
-    // are decoded as i32 and shifted into u16 space, unsigned ones are
-    // taken as-is; multi-frame files contribute their first frame.
+    // Signed samples are decoded as i32 and shifted into u16 space,
+    // unsigned ones are taken as-is; multi-frame files contribute their
+    // first frame.
     let frame = if signed {
         pixel_data
             .to_ndarray_with_options::<i32>(&options)?

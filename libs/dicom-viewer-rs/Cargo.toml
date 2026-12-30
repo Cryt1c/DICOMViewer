@@ -16,8 +16,7 @@ dicom-dictionary-std = "0.9"
 dicom-object = "0.9"
 dicom-core = "0.9"
 dicom-pixeldata = { version = "0.9", features = ["ndarray"] }
-dicom-volume = { path = "../../../dicom-volume" }
-ndarray = "0.16.1"
+ndarray = { version = "0.16.1", features = ["rayon"] }
 rayon = "1.10"
 js-sys = "0.3.77"
 serde = { version = "1.0.219", features = ["derive"] }

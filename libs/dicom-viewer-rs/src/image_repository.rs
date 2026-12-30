@@ -1,10 +1,55 @@
-use dicom_volume::volume::Volume;
 use ndarray::{s, Array3, ArrayView2};
 use rayon::prelude::*;
 use std::collections::BTreeMap;
 use tracing::warn;
 
 use crate::processing::ProcessedFileMeta;
+
+/// One assembled series volume: raw decoded samples plus the geometry
+/// metadata consumers need to interpret them.
+pub struct Volume {
+    /// Voxel data in `(slice, row, col)` order, row-major within each
+    /// slice, with decoded, modality-rescaled samples (see
+    /// [`signed`](Self::signed) for the signed-value encoding).
+    pub data: Array3<u16>,
+    /// Voxel spacing `(row, col, slice)` in millimeters.
+    pub spacing: (f32, f32, f32),
+    /// Whether the samples were stored signed (`PixelRepresentation` = 1).
+    ///
+    /// Signed samples (CT Hounsfield units) are stored in `data` shifted by
+    /// +32768 so they fit the u16 element type: true HU values are the
+    /// volume values minus 32768. Consumers need this flag to know whether
+    /// that offset (and standard CT window presets) applies.
+    pub signed: bool,
+    /// Default VOI window `(center, width)` from the DICOM
+    /// `WindowCenter`/`WindowWidth` attributes, in rescaled value units
+    /// (HU for CT). `None` when the series declares no window.
+    pub default_window: Option<(f32, f32)>,
+}
+
+impl Volume {
+    /// Creates a volume from raw data.
+    ///
+    /// `spacing` is `(row, col, slice)` in millimeters, read from
+    /// `PixelSpacing` and `SliceThickness` of the assembled frames.
+    pub fn new(data: Array3<u16>, spacing: (f32, f32, f32)) -> Self {
+        Self {
+            data,
+            spacing,
+            signed: false,
+            default_window: None,
+        }
+    }
+
+    /// `(slice_count, rows, cols)`.
+    pub fn dim(&self) -> (usize, usize, usize) {
+        self.data.dim()
+    }
+
+    pub fn data(&self) -> &Array3<u16> {
+        &self.data
+    }
+}
 
 /// Holds one assembled [`Volume`] per series (or per acquisition group,
 /// keyed `"{seriesUid}_acq_{n}"`).
@@ -14,9 +59,7 @@ use crate::processing::ProcessedFileMeta;
 /// `u16` slice data to JS through `DicomViewer::get_slice`.
 ///
 /// Frames decoded in workers arrive one by one and are staged until
-/// `finish_staging` sorts and assembles them into volumes - the same
-/// ordering, grouping and validation rules the single-threaded
-/// `dicom_volume::volume_loader::VolumeLoader` applies.
+/// `finish_staging` sorts and assembles them into volumes.
 pub struct ImageRepository {
     volumes: BTreeMap<String, VolumeEntry>,
     geometries: BTreeMap<String, SeriesGeometry>,
@@ -155,12 +198,12 @@ impl ImageRepository {
             .push(frame);
     }
 
-    /// Assembles all staged frames into volumes, applying the same rules
-    /// as the single-threaded path: sort by `ImagePositionPatient`
-    /// (descending z) when any frame declares it, by `InstanceNumber`
-    /// otherwise (frames without the chosen tag are dropped); group by
-    /// acquisition number; skip groups with inconsistent dimensions or
-    /// missing spacing. Returns the number of staged frames.
+    /// Assembles all staged frames into volumes: sort by
+    /// `ImagePositionPatient` (descending z) when any frame declares it,
+    /// by `InstanceNumber` otherwise (frames without the chosen tag are
+    /// dropped); group by acquisition number; skip groups with
+    /// inconsistent dimensions or missing spacing. Returns the number of
+    /// staged frames.
     ///
     /// Volumes assembled by earlier `progress_staging` passes are
     /// discarded: the complete frame set replaces every partial volume.
@@ -308,11 +351,10 @@ impl ImageRepository {
 
 /// Assembles one series' staged frames into volumes (one per acquisition
 /// group, or one for the whole series when all frames share an
-/// acquisition number), applying the same rules as the single-threaded
-/// path: drop frames whose pixel buffer does not match their declared
-/// dimensions, sort by `ImagePositionPatient` (descending z) when any
-/// frame declares it, by `InstanceNumber` otherwise, and skip groups with
-/// inconsistent dimensions or missing spacing.
+/// acquisition number): drop frames whose pixel buffer does not match
+/// their declared dimensions, sort by `ImagePositionPatient` (descending
+/// z) when any frame declares it, by `InstanceNumber` otherwise, and skip
+/// groups with inconsistent dimensions or missing spacing.
 fn assemble_series(
     series_instance_uid: &str,
     frames: &[StagedFrame],
@@ -374,12 +416,11 @@ fn assemble_series(
 }
 
 /// Sorts the group's frames and assembles them into one volume, or `None`
-/// (with a warning) when the group cannot form a consistent volume.
-///
-/// Mirrors `VolumeLoader::load_from_dicom_objects`: frames without the
-/// chosen sort tag are dropped, the volume is stored descending along z for
-/// `ImagePositionPatient`, dimensions must match, and spacing is taken from
-/// the first frame declaring `PixelSpacing` and `SliceThickness`.
+/// (with a warning) when the group cannot form a consistent volume:
+/// frames without the chosen sort tag are dropped, the volume is stored
+/// descending along z for `ImagePositionPatient`, dimensions must match,
+/// and spacing is taken from the first frame declaring `PixelSpacing` and
+/// `SliceThickness`.
 fn assemble_volume(group: &[&StagedFrame], sort_by_position: bool) -> Option<Volume> {
     let mut ordered: Vec<(f32, &StagedFrame)> = group
         .iter()
@@ -436,8 +477,7 @@ fn assemble_volume(group: &[&StagedFrame], sort_by_position: bool) -> Option<Vol
     Some(volume)
 }
 
-/// Geometry of one acquisition group, mirroring the single-threaded path:
-/// orientation cosines from the first frame declaring them, origin at the
+/// Geometry of one acquisition group: orientation cosines from the first frame declaring them, origin at the
 /// feet-most slice, spacing measured from consecutive positions.
 fn staged_geometry(group: &[&StagedFrame], fallback_spacing: f32) -> SeriesGeometry {
     let orientation = group

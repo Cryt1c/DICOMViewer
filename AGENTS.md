@@ -15,7 +15,7 @@ npx nx run dicom-viewer:format   # format: prettier --write apps/dicom-viewer/sr
 ## Prerequisites
 
 - Rust 1.86+, `wasm-pack` installed, Node.js
-- `dicom-volume` is a **local path dependency** at `../../../dicom-volume` (sibling directory of repo root). Not published to crates.io.
+- The repo is self-contained: all DICOM processing (parsing, decoding, volume assembly) happens in `dicom-viewer-rs`. There is no external local-path crate dependency anymore (the former `dicom-volume` sibling dependency was removed; its `Volume` struct lives in `src/image_repository.rs`).
 
 ## Architecture
 
